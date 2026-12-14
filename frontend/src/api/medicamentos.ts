@@ -39,9 +39,15 @@ export const medicamentosService = {
     id: number,
     data: string,
     horario: string,
-    status: "tomado" | "pulado"
+    status: "tomado" | "pulado",
+    observacao?: string
   ): Promise<StatusDose> =>
-    (await api.post(`/api/medicamentos/${id}/tomadas`, { data, horario, status })).data.status,
+    (await api.post(`/api/medicamentos/${id}/tomadas`, { data, horario, status, observacao }))
+      .data.status,
+
+  /** Doses tomadas por dia do mês: { "2026-12-14": 2 }. */
+  calendario: async (ano: number, mes: number): Promise<Record<string, number>> =>
+    (await api.get("/api/medicamentos/calendario", { params: { ano, mes } })).data,
 
   desmarcar: async (id: number, data: string, horario: string): Promise<void> => {
     await api.delete(`/api/medicamentos/${id}/tomadas`, { data: { data, horario } });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
+  CalendarClock,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -9,61 +10,52 @@ import {
   Plus,
   RotateCcw,
   SkipForward,
+  Zap,
 } from "lucide-react";
 import { toast } from "react-toastify";
 import { medicamentosService } from "../api/medicamentos";
 import { getErrorMessage } from "../api/axios";
-import { useFotoMedicamento } from "../hooks/useFotoMedicamento";
+import { RemedioIcone } from "../components/RemedioIcone";
+import { RegistrarDoseSheet } from "../components/RegistrarDoseSheet";
 import {
   descreverFrequencia,
   isoDe,
   rotuloDia,
   somarDias,
 } from "../features/medicamentos/agenda";
+import { coresDe } from "../features/medicamentos/visual";
 import { dataBr } from "../features/ia/formatar";
-import { rotuloForma, type DoseAgenda, type Medicamento } from "../types/medicamento";
-
-/** Miniatura da foto do remédio (ou um ícone, se não tiver foto). */
-const FotoRemedio = ({ id, temFoto, tamanho = "w-12 h-12" }: { id: number; temFoto: boolean; tamanho?: string }) => {
-  const url = useFotoMedicamento(id, temFoto);
-  return (
-    <div
-      className={`${tamanho} shrink-0 rounded-2xl overflow-hidden bg-brand-blue/15 text-brand-blue-dark flex items-center justify-center`}
-    >
-      {url ? (
-        <img src={url} alt='' className='w-full h-full object-cover' draggable={false} />
-      ) : (
-        <Pill size={22} />
-      )}
-    </div>
-  );
-};
+import type { DoseAgenda, Medicamento } from "../types/medicamento";
 
 export const MedicamentosPage = () => {
   const navigate = useNavigate();
+  const [busca] = useSearchParams();
   const hoje = isoDe(new Date());
-  const [dia, setDia] = useState(hoje);
-  const [agenda, setAgenda] = useState<{ data: string; doses: DoseAgenda[] } | null>(null);
+  const diaUrl = busca.get("data");
+  const [dia, setDia] = useState(diaUrl && /^\d{4}-\d{2}-\d{2}$/.test(diaUrl) ? diaUrl : hoje);
+  const [agenda, setAgenda] = useState<{ data: string; versao: number; doses: DoseAgenda[] } | null>(null);
+  const [versao, setVersao] = useState(0);
   const [remedios, setRemedios] = useState<Medicamento[] | null>(null);
   const [marcando, setMarcando] = useState<string | null>(null);
+  const [registrando, setRegistrando] = useState(false);
 
   // Enquanto a agenda do dia escolhido não chega, mostra o carregando.
-  const doses = agenda?.data === dia ? agenda.doses : null;
+  const doses = agenda?.data === dia && agenda.versao === versao ? agenda.doses : null;
 
   useEffect(() => {
     let ativo = true;
     medicamentosService
       .agenda(dia)
-      .then((r) => ativo && setAgenda({ data: dia, doses: r.doses }))
+      .then((r) => ativo && setAgenda({ data: dia, versao, doses: r.doses }))
       .catch((e) => {
         if (!ativo) return;
-        setAgenda({ data: dia, doses: [] });
+        setAgenda({ data: dia, versao, doses: [] });
         toast.error(getErrorMessage(e, "Não foi possível carregar a agenda."));
       });
     return () => {
       ativo = false;
     };
-  }, [dia]);
+  }, [dia, versao]);
 
   useEffect(() => {
     medicamentosService
@@ -83,11 +75,14 @@ export const MedicamentosPage = () => {
     try {
       if (novo) await medicamentosService.marcar(dose.medicamento_id, dia, dose.horario, novo);
       else await medicamentosService.desmarcar(dose.medicamento_id, dia, dose.horario);
-      setAgenda((a) =>
-        a && a.data === dia
-          ? { ...a, doses: a.doses.map((d) => (chave(d) === chave(dose) ? { ...d, status: novo } : d)) }
-          : a
-      );
+      if (!novo && dose.avulsa) {
+        // Dose avulsa desfeita some da agenda.
+        setAgenda((a) => a && { ...a, doses: a.doses.filter((d) => chave(d) !== chave(dose)) });
+      } else {
+        setAgenda((a) =>
+          a && { ...a, doses: a.doses.map((d) => (chave(d) === chave(dose) ? { ...d, status: novo } : d)) }
+        );
+      }
     } catch (e) {
       toast.error(getErrorMessage(e, "Não foi possível registrar a dose."));
     } finally {
@@ -95,9 +90,38 @@ export const MedicamentosPage = () => {
     }
   };
 
-  const tomadas = doses?.filter((d) => d.status === "tomado").length ?? 0;
-  const ativos = remedios?.filter((r) => r.ativo) ?? [];
-  const pausados = remedios?.filter((r) => !r.ativo) ?? [];
+  const previstas = doses?.filter((d) => !d.avulsa) ?? [];
+  const tomadasPrevistas = previstas.filter((d) => d.status === "tomado").length;
+  const tratamentos = remedios?.filter((r) => r.uso === "agendado") ?? [];
+  const sos = remedios?.filter((r) => r.uso === "quando_precisar") ?? [];
+  const ordenar = (l: Medicamento[]) => [...l].sort((a, b) => Number(b.ativo) - Number(a.ativo));
+
+  const cartaoRemedio = (r: Medicamento) => (
+    <button
+      key={r.id}
+      onClick={() => navigate(`/medicamentos/${r.id}`)}
+      className={`w-full text-left flex items-center gap-3 bg-white rounded-3xl p-4 border border-gray-100 shadow-sm active:scale-[0.99] transition-transform ${
+        r.ativo ? "" : "opacity-60"
+      }`}
+    >
+      <RemedioIcone id={r.id} forma={r.forma} cor={r.cor} temFoto={r.tem_foto} />
+      <div className='flex-1 min-w-0'>
+        <p className='font-black text-brand-navy leading-tight truncate'>
+          {r.nome}
+          {r.concentracao ? ` ${r.concentracao}` : ""}
+        </p>
+        <p className='text-xs text-gray-500 font-medium truncate'>{r.dose}</p>
+        <p className='text-xs font-bold truncate' style={{ color: coresDe(r.cor).forte }}>
+          {!r.ativo
+            ? "Pausado"
+            : r.uso === "quando_precisar"
+              ? "Quando precisar"
+              : `${descreverFrequencia(r.horarios, r.dias_semana)}${r.data_fim ? ` · até ${dataBr(r.data_fim)}` : ""}`}
+        </p>
+      </div>
+      <ChevronRight size={20} className='text-gray-300 shrink-0' />
+    </button>
+  );
 
   return (
     <div className='flex flex-col min-h-screen bg-gray-50'>
@@ -115,8 +139,8 @@ export const MedicamentosPage = () => {
           </h1>
           <button
             onClick={() => navigate("/medicamentos/novo")}
-            aria-label='Adicionar remédio'
-            title='Adicionar remédio'
+            aria-label='Cadastrar remédio'
+            title='Cadastrar remédio'
             className='absolute right-0 w-10 h-10 bg-brand-navy flex items-center justify-center rounded-full text-brand-blue active:scale-95 transition-transform'
           >
             <Plus size={22} strokeWidth={2.5} />
@@ -126,7 +150,7 @@ export const MedicamentosPage = () => {
 
       <div className='px-5 py-6 space-y-6 max-w-md w-full mx-auto'>
         {/* Agenda do dia */}
-        <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-4'>
+        <section className='bg-white rounded-[28px] p-5 border border-gray-100 shadow-sm space-y-4'>
           <div className='flex items-center justify-between'>
             <button
               onClick={() => setDia((d) => somarDias(d, -1))}
@@ -137,9 +161,10 @@ export const MedicamentosPage = () => {
             </button>
             <div className='text-center'>
               <p className='font-black text-brand-navy text-lg capitalize'>{rotuloDia(dia, hoje)}</p>
-              {doses && doses.length > 0 && (
+              {previstas.length > 0 && (
                 <p className='text-xs font-bold text-gray-500'>
-                  {tomadas} de {doses.length} {doses.length === 1 ? "dose tomada" : "doses tomadas"}
+                  {tomadasPrevistas} de {previstas.length}{" "}
+                  {previstas.length === 1 ? "dose tomada" : "doses tomadas"}
                 </p>
               )}
             </div>
@@ -152,12 +177,30 @@ export const MedicamentosPage = () => {
             </button>
           </div>
 
+          {previstas.length > 0 && (
+            <div className='h-2 rounded-full bg-gray-100 overflow-hidden'>
+              <div
+                className='h-full bg-brand-teal transition-all'
+                style={{ width: `${(tomadasPrevistas / previstas.length) * 100}%` }}
+              />
+            </div>
+          )}
+
           {dia !== hoje && (
             <button
               onClick={() => setDia(hoje)}
               className='w-full text-xs font-black uppercase tracking-widest text-brand-blue-dark'
             >
               Voltar para hoje
+            </button>
+          )}
+
+          {podeMarcar && (
+            <button
+              onClick={() => setRegistrando(true)}
+              className='w-full flex items-center justify-center gap-2 rounded-2xl bg-brand-teal text-white py-3.5 font-black uppercase tracking-wider text-sm shadow-[0_4px_0_0_rgba(0,0,0,0.15)] active:translate-y-1 active:shadow-none transition-all'
+            >
+              <Zap size={18} /> Tomei um remédio
             </button>
           )}
 
@@ -168,32 +211,29 @@ export const MedicamentosPage = () => {
           )}
 
           {doses && doses.length === 0 && (
-            <p className='text-sm text-gray-500 font-medium text-center py-4'>
-              Nenhuma dose neste dia.
-            </p>
+            <p className='text-sm text-gray-500 font-medium text-center py-2'>Nenhuma dose neste dia.</p>
           )}
 
           {doses && doses.length > 0 && (
-            <ul className='space-y-3'>
+            <ul className='space-y-2.5'>
               {doses.map((d) => {
                 const ocupado = marcando === chave(d);
+                const cor = coresDe(d.cor);
                 return (
                   <li
                     key={chave(d)}
-                    className={`flex items-center gap-3 rounded-2xl p-3 border ${
-                      d.status === "tomado"
-                        ? "bg-brand-teal/10 border-brand-teal/30"
-                        : d.status === "pulado"
-                          ? "bg-gray-100 border-gray-200"
-                          : "bg-white border-gray-100"
+                    className={`flex items-center gap-3 rounded-2xl py-2.5 pl-3 pr-3 border-l-[6px] transition-colors ${
+                      d.status === "pulado" ? "bg-gray-50" : d.status ? "" : "bg-white shadow-sm"
                     }`}
+                    style={{
+                      borderLeftColor: cor.forte,
+                      backgroundColor: d.status === "tomado" ? cor.clara : undefined,
+                    }}
                   >
-                    <span className='w-14 shrink-0 text-center font-black text-brand-navy'>
-                      {d.horario}
-                    </span>
+                    <p className='w-12 shrink-0 font-black text-brand-navy leading-none'>{d.horario}</p>
                     <div className='flex-1 min-w-0'>
                       <p
-                        className={`font-bold text-brand-navy leading-tight line-clamp-2 break-words ${
+                        className={`font-bold text-brand-navy leading-tight line-clamp-2 ${
                           d.status === "pulado" ? "line-through text-gray-400" : ""
                         }`}
                       >
@@ -202,17 +242,21 @@ export const MedicamentosPage = () => {
                       </p>
                       <p className='text-xs text-gray-500 font-medium truncate'>
                         {d.dose}
-                        {d.status === "tomado" && " · tomado"}
-                        {d.status === "pulado" && " · pulado"}
+                        {d.avulsa && d.observacao ? ` · ${d.observacao}` : ""}
                       </p>
+                      {(d.avulsa || d.status) && (
+                        <p className='text-[11px] font-black uppercase tracking-wider' style={{ color: cor.forte }}>
+                          {d.avulsa ? "Dose avulsa" : d.status === "tomado" ? "Tomado" : "Pulado"}
+                        </p>
+                      )}
                     </div>
                     {ocupado ? (
                       <Loader2 className='animate-spin text-brand-blue' size={22} />
                     ) : d.status ? (
                       <button
                         onClick={() => alterar(d, null)}
-                        aria-label='Desfazer'
-                        title='Desfazer'
+                        aria-label={d.avulsa ? "Apagar dose" : "Desfazer"}
+                        title={d.avulsa ? "Apagar dose" : "Desfazer"}
                         className='w-10 h-10 rounded-full bg-white border border-gray-200 text-gray-500 flex items-center justify-center active:scale-95'
                       >
                         <RotateCcw size={18} />
@@ -231,7 +275,8 @@ export const MedicamentosPage = () => {
                           onClick={() => alterar(d, "tomado")}
                           aria-label={`Tomei ${d.nome} das ${d.horario}`}
                           title='Tomei'
-                          className='w-10 h-10 rounded-full bg-brand-teal text-white flex items-center justify-center active:scale-95'
+                          className='w-10 h-10 rounded-full text-white flex items-center justify-center active:scale-95'
+                          style={{ backgroundColor: cor.forte }}
                         >
                           <Check size={20} strokeWidth={3} />
                         </button>
@@ -244,70 +289,60 @@ export const MedicamentosPage = () => {
           )}
         </section>
 
-        {/* Lista de remédios */}
-        <section className='space-y-3'>
-          <h2 className='text-sm font-black text-brand-navy uppercase tracking-widest px-1'>
-            Remédios cadastrados
-          </h2>
+        {remedios === null && (
+          <div className='flex justify-center py-6 text-brand-blue'>
+            <Loader2 className='animate-spin' size={28} />
+          </div>
+        )}
 
-          {remedios === null && (
-            <div className='flex justify-center py-6 text-brand-blue'>
-              <Loader2 className='animate-spin' size={28} />
+        {remedios && remedios.length === 0 && (
+          <div className='bg-white rounded-[28px] p-6 border border-gray-100 text-center space-y-3'>
+            <div className='w-14 h-14 mx-auto rounded-2xl bg-brand-blue/15 text-brand-blue-dark flex items-center justify-center'>
+              <Pill size={28} />
             </div>
-          )}
-
-          {remedios && remedios.length === 0 && (
-            <div className='bg-white rounded-3xl p-6 border border-gray-100 text-center space-y-3'>
-              <div className='w-14 h-14 mx-auto rounded-2xl bg-brand-blue/15 text-brand-blue-dark flex items-center justify-center'>
-                <Pill size={28} />
-              </div>
-              <p className='text-sm text-gray-600 font-medium'>
-                Cadastre seus remédios para acompanhar os horários e marcar cada dose.
-              </p>
-              <button
-                onClick={() => navigate("/medicamentos/novo")}
-                className='text-sm font-black uppercase tracking-widest text-brand-blue-dark'
-              >
-                Adicionar remédio
-              </button>
-            </div>
-          )}
-
-          {[...ativos, ...pausados].map((r) => (
+            <p className='text-sm text-gray-600 font-medium'>
+              Cadastre um tratamento para ver os horários na agenda, ou registre um remédio que você
+              tomou só uma vez.
+            </p>
             <button
-              key={r.id}
-              onClick={() => navigate(`/medicamentos/${r.id}`)}
-              className={`w-full text-left flex items-center gap-3 bg-white rounded-3xl p-4 border border-gray-100 shadow-sm active:scale-[0.99] transition-transform ${
-                r.ativo ? "" : "opacity-60"
-              }`}
+              onClick={() => navigate("/medicamentos/novo")}
+              className='text-sm font-black uppercase tracking-widest text-brand-blue-dark'
             >
-              <FotoRemedio id={r.id} temFoto={r.tem_foto} tamanho='w-14 h-14' />
-              <div className='flex-1 min-w-0'>
-                <p className='font-black text-brand-navy truncate'>
-                  {r.nome}
-                  {r.concentracao ? ` ${r.concentracao}` : ""}
-                </p>
-                <p className='text-xs text-gray-500 font-medium truncate'>
-                  {r.dose}
-                  {r.forma && !r.dose.toLowerCase().includes(rotuloForma(r.forma).toLowerCase().slice(0, 5))
-                    ? ` · ${rotuloForma(r.forma).toLowerCase()}`
-                    : ""}
-                </p>
-                <p className='text-xs text-gray-500 font-medium truncate'>
-                  {r.ativo ? descreverFrequencia(r.horarios, r.dias_semana) : "Pausado"}
-                  {r.ativo && r.data_fim ? ` · até ${dataBr(r.data_fim)}` : ""}
-                </p>
-              </div>
-              <ChevronRight size={20} className='text-gray-300 shrink-0' />
+              Cadastrar remédio
             </button>
-          ))}
-        </section>
+          </div>
+        )}
+
+        {tratamentos.length > 0 && (
+          <section className='space-y-3'>
+            <h2 className='text-sm font-black text-brand-navy uppercase tracking-widest px-1 flex items-center gap-2'>
+              <CalendarClock size={16} /> Tratamentos
+            </h2>
+            {ordenar(tratamentos).map(cartaoRemedio)}
+          </section>
+        )}
+
+        {sos.length > 0 && (
+          <section className='space-y-3'>
+            <h2 className='text-sm font-black text-brand-navy uppercase tracking-widest px-1 flex items-center gap-2'>
+              <Zap size={16} /> Quando precisar
+            </h2>
+            {ordenar(sos).map(cartaoRemedio)}
+          </section>
+        )}
 
         <p className='text-xs text-gray-400 text-center px-4'>
           O Mediary ajuda a organizar, mas não substitui a orientação do seu médico ou
           farmacêutico.
         </p>
       </div>
+
+      <RegistrarDoseSheet
+        isOpen={registrando}
+        onClose={() => setRegistrando(false)}
+        dia={dia}
+        onRegistrado={() => setVersao((v) => v + 1)}
+      />
     </div>
   );
 };

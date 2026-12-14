@@ -37,6 +37,22 @@ export function horariosPorIntervalo(primeiro: string, intervaloHoras: number): 
   return [...new Set(lista)].sort();
 }
 
+/**
+ * Horário que parece ser a "primeira dose do dia": o primeiro a partir das 05:00
+ * (ex.: 00:00, 08:00, 16:00 -> 08:00). Sem nenhum depois das 05:00, o menor.
+ */
+export function primeiraDoDia(horarios: string[]): string {
+  const ordenados = [...horarios].sort();
+  return ordenados.find((h) => h >= "05:00") ?? ordenados[0];
+}
+
+/** Lista na ordem do dia a partir da primeira dose (08:00, 16:00, 00:00). */
+export function naOrdemDoDia(horarios: string[], primeira: string): string[] {
+  const ordenados = [...horarios].sort();
+  const i = Math.max(0, ordenados.indexOf(primeira));
+  return [...ordenados.slice(i), ...ordenados.slice(0, i)];
+}
+
 /** Se os horários formam um intervalo regular, devolve as horas (ex.: 8). */
 export function intervaloDosHorarios(horarios: string[]): number | null {
   if (horarios.length < 2) return null;

@@ -30,6 +30,19 @@ export const FORMAS_REMEDIO: { id: FormaRemedio; label: string }[] = [
 export const rotuloForma = (forma?: string | null) =>
   FORMAS_REMEDIO.find((f) => f.id === forma)?.label ?? "";
 
+/** "agendado": com horários. "quando_precisar": a pessoa registra cada dose que tomar. */
+export type UsoRemedio = "agendado" | "quando_precisar";
+
+export type CorRemedio =
+  | "azul"
+  | "verde"
+  | "roxo"
+  | "rosa"
+  | "laranja"
+  | "amarelo"
+  | "vermelho"
+  | "cinza";
+
 /** Dias da semana como o servidor usa: 0 = segunda ... 6 = domingo. */
 export const DIAS_SEMANA = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
 
@@ -49,6 +62,8 @@ export interface MedicamentoEntrada {
   observacoes: string;
   codigo_barras: string;
   ativo: boolean;
+  uso: UsoRemedio;
+  cor: CorRemedio | null;
 }
 
 export interface Medicamento extends Omit<MedicamentoEntrada, "forma"> {
@@ -66,9 +81,15 @@ export interface DoseAgenda {
   dose: string;
   concentracao: string | null;
   forma: FormaRemedio | null;
+  cor: CorRemedio | null;
+  uso: UsoRemedio;
   tem_foto: boolean;
   horario: string;
   status: StatusDose;
+  /** Motivo de uma dose avulsa (ex.: "Dor de cabeça"). */
+  observacao: string | null;
+  /** Dose registrada fora da agenda (remédio "quando precisar" ou dose extra). */
+  avulsa: boolean;
 }
 
 export interface AgendaDia {
