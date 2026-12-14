@@ -8,17 +8,30 @@ import { BottomSheetAddSintoma } from "../components/BottomSheetAddSintoma";
 import { ModalViewSintomas } from "../components/ModalViewSintomas";
 import { AssistenteIA } from "../components/AssistenteIA";
 import { iaService } from "../api/ia";
+import { RegistrarDoseSheet } from "../components/RegistrarDoseSheet";
+import { isoDe } from "../features/medicamentos/agenda";
 
 export const CalendarioPage = () => {
   const navigate = useNavigate();
   const user = useAuthStore((state) => state.user);
   const fotoUrl = useAuthStore((state) => state.fotoUrl);
-  const { setSelectedDate } = useSintomasStore();
+  const { selectedDate, setSelectedDate, fetchCalendarioInfo } = useSintomasStore();
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isViewOpen, setIsViewOpen] = useState(false);
   const [isIaOpen, setIsIaOpen] = useState(false);
   const [iaDisponivel, setIaDisponivel] = useState(false);
+  const [isRemedioOpen, setIsRemedioOpen] = useState(false);
+  const [versaoRemedios, setVersaoRemedios] = useState(0);
+
+  // Dose de remédio vai para o dia selecionado (ou hoje, se o selecionado for futuro).
+  const hojeIso = isoDe(new Date());
+  const diaSelecionado = isoDe(selectedDate);
+  const diaDaDose = diaSelecionado <= hojeIso ? diaSelecionado : hojeIso;
+  const doseRegistrada = () => {
+    setVersaoRemedios((v) => v + 1);
+    void fetchCalendarioInfo(selectedDate.getFullYear(), selectedDate.getMonth() + 1);
+  };
 
   // O atalho da IA só aparece se o servidor tiver a IA configurada.
   useEffect(() => {
@@ -121,14 +134,17 @@ export const CalendarioPage = () => {
       </div>
 
       {/* Bottom Area with + */}
-      <div className='bg-gray-50 rounded-t-[40px] pt-2 pb-[calc(env(safe-area-inset-bottom)+clamp(0.5rem,2dvh,1.5rem))] flex flex-row items-center justify-center gap-4 w-full shrink-0 relative z-10 shadow-[0_-10px_20px_rgba(0,0,0,0.05)]'>
+      <div className='bg-gray-50 rounded-t-[40px] pt-2 pb-[calc(env(safe-area-inset-bottom)+clamp(0.5rem,2dvh,1.5rem))] flex flex-row items-center justify-center gap-3 w-full shrink-0 relative z-10 shadow-[0_-10px_20px_rgba(0,0,0,0.05)]'>
         {iaDisponivel && (
           <button
             onClick={() => setIsIaOpen(true)}
-            className='flex items-center gap-2 bg-brand-navy text-white text-sm font-black rounded-full px-5 py-2.5 shadow-md active:scale-95 transition-transform'
+            aria-label='Registrar com IA'
+            className='flex items-center gap-2 whitespace-nowrap bg-brand-navy text-white text-sm font-black rounded-full px-4 py-2.5 shadow-md active:scale-95 transition-transform'
           >
             <Sparkles size={16} className='text-brand-blue' />
-            Registrar com IA
+            {/* Em telas estreitas o texto encurta para caber ao lado de "Remédio". */}
+            <span className='hidden min-[400px]:inline'>Registrar com IA</span>
+            <span className='min-[400px]:hidden'>Usar IA</span>
           </button>
         )}
         <button
@@ -138,7 +154,21 @@ export const CalendarioPage = () => {
         >
           <Plus className='size-[clamp(3rem,8dvh,4rem)]' strokeWidth={1.5} />
         </button>
+        <button
+          onClick={() => setIsRemedioOpen(true)}
+          className='flex items-center gap-2 whitespace-nowrap bg-brand-teal text-white text-sm font-black rounded-full px-4 py-2.5 shadow-md active:scale-95 transition-transform'
+        >
+          <Pill size={16} />
+          Remédio
+        </button>
       </div>
+
+      <RegistrarDoseSheet
+        isOpen={isRemedioOpen}
+        onClose={() => setIsRemedioOpen(false)}
+        dia={diaDaDose}
+        onRegistrado={doseRegistrada}
+      />
 
       <BottomSheetAddSintoma
         isOpen={isAddOpen}
@@ -150,6 +180,7 @@ export const CalendarioPage = () => {
       <ModalViewSintomas
         isOpen={isViewOpen}
         onClose={() => setIsViewOpen(false)}
+        versaoRemedios={versaoRemedios}
       />
     </div>
   );
