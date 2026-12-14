@@ -13,6 +13,8 @@ import { EditarPerfilPage } from "../pages/EditarPerfilPage";
 import { MudarSenhaPage } from "../pages/MudarSenhaPage";
 import { SegurancaPrivacidadePage } from "../pages/SegurancaPrivacidadePage";
 import { ResumoIAPage } from "../pages/ResumoIAPage";
+import { MedicamentosPage } from "../pages/MedicamentosPage";
+import { MedicamentoFormPage } from "../pages/MedicamentoFormPage";
 
 const PrivateRoute = ({ children }: { children: React.ReactNode }) => {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
@@ -76,6 +78,23 @@ export const AppRouter = () => {
           element={
             <PrivateRoute>
               <ResumoIAPage />
+            </PrivateRoute>
+          }
+        />
+
+        <Route
+          path='/medicamentos'
+          element={
+            <PrivateRoute>
+              <MedicamentosPage />
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path='/medicamentos/:id'
+          element={
+            <PrivateRoute>
+              <MedicamentoFormPage />
             </PrivateRoute>
           }
         />
