@@ -30,8 +30,8 @@ export const FORMAS_REMEDIO: { id: FormaRemedio; label: string }[] = [
 export const rotuloForma = (forma?: string | null) =>
   FORMAS_REMEDIO.find((f) => f.id === forma)?.label ?? "";
 
-/** "agendado": com horários. "quando_precisar": a pessoa registra cada dose que tomar. */
-export type UsoRemedio = "agendado" | "quando_precisar";
+/** "agendado": tratamento com horários. "dose_unica": registrada na hora, pela caixa. */
+export type UsoRemedio = "agendado" | "dose_unica";
 
 export type CorRemedio =
   | "azul"
@@ -50,6 +50,8 @@ export const DIAS_SEMANA = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
 export interface MedicamentoEntrada {
   nome: string;
   principio_ativo: string;
+  /** Para que o remédio serve, em poucas palavras (lido pela IA). */
+  indicacao: string;
   concentracao: string;
   forma: FormaRemedio | "";
   dose: string;
@@ -64,9 +66,12 @@ export interface MedicamentoEntrada {
   ativo: boolean;
   uso: UsoRemedio;
   cor: CorRemedio | null;
+  /** Só na dose única: quando a pessoa tomou. Remédio e dose são gravados juntos. */
+  quando_tomou?: { data: string; horario: string };
 }
 
-export interface Medicamento extends Omit<MedicamentoEntrada, "forma"> {
+export interface Medicamento extends Omit<MedicamentoEntrada, "forma" | "indicacao" | "quando_tomou"> {
+  indicacao: string | null;
   id: number;
   forma: FormaRemedio | null;
   tem_foto: boolean;
@@ -88,7 +93,7 @@ export interface DoseAgenda {
   status: StatusDose;
   /** Motivo de uma dose avulsa (ex.: "Dor de cabeça"). */
   observacao: string | null;
-  /** Dose registrada fora da agenda (remédio "quando precisar" ou dose extra). */
+  /** Dose registrada fora da agenda (dose única ou dose extra de um tratamento). */
   avulsa: boolean;
 }
 
@@ -105,4 +110,6 @@ export interface LeituraCaixa {
   forma: FormaRemedio | "";
   quantidade: string;
   codigo_barras: string;
+  /** Classe ou uso geral (ex.: "Analgésico e antitérmico"). Nunca dose nem horário. */
+  para_que_serve: string;
 }

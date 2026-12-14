@@ -16,7 +16,6 @@ import { toast } from "react-toastify";
 import { medicamentosService } from "../api/medicamentos";
 import { getErrorMessage } from "../api/axios";
 import { RemedioIcone } from "../components/RemedioIcone";
-import { RegistrarDoseSheet } from "../components/RegistrarDoseSheet";
 import {
   descreverFrequencia,
   isoDe,
@@ -33,29 +32,27 @@ export const MedicamentosPage = () => {
   const hoje = isoDe(new Date());
   const diaUrl = busca.get("data");
   const [dia, setDia] = useState(diaUrl && /^\d{4}-\d{2}-\d{2}$/.test(diaUrl) ? diaUrl : hoje);
-  const [agenda, setAgenda] = useState<{ data: string; versao: number; doses: DoseAgenda[] } | null>(null);
-  const [versao, setVersao] = useState(0);
+  const [agenda, setAgenda] = useState<{ data: string; doses: DoseAgenda[] } | null>(null);
   const [remedios, setRemedios] = useState<Medicamento[] | null>(null);
   const [marcando, setMarcando] = useState<string | null>(null);
-  const [registrando, setRegistrando] = useState(false);
 
   // Enquanto a agenda do dia escolhido não chega, mostra o carregando.
-  const doses = agenda?.data === dia && agenda.versao === versao ? agenda.doses : null;
+  const doses = agenda?.data === dia ? agenda.doses : null;
 
   useEffect(() => {
     let ativo = true;
     medicamentosService
       .agenda(dia)
-      .then((r) => ativo && setAgenda({ data: dia, versao, doses: r.doses }))
+      .then((r) => ativo && setAgenda({ data: dia, doses: r.doses }))
       .catch((e) => {
         if (!ativo) return;
-        setAgenda({ data: dia, versao, doses: [] });
+        setAgenda({ data: dia, doses: [] });
         toast.error(getErrorMessage(e, "Não foi possível carregar a agenda."));
       });
     return () => {
       ativo = false;
     };
-  }, [dia, versao]);
+  }, [dia]);
 
   useEffect(() => {
     medicamentosService
@@ -92,9 +89,8 @@ export const MedicamentosPage = () => {
 
   const previstas = doses?.filter((d) => !d.avulsa) ?? [];
   const tomadasPrevistas = previstas.filter((d) => d.status === "tomado").length;
-  const tratamentos = remedios?.filter((r) => r.uso === "agendado") ?? [];
-  const sos = remedios?.filter((r) => r.uso === "quando_precisar") ?? [];
-  const ordenar = (l: Medicamento[]) => [...l].sort((a, b) => Number(b.ativo) - Number(a.ativo));
+  // O servidor só lista tratamentos: a dose única não vira lista para reaproveitar.
+  const tratamentos = [...(remedios ?? [])].sort((a, b) => Number(b.ativo) - Number(a.ativo));
 
   const cartaoRemedio = (r: Medicamento) => (
     <button
@@ -114,9 +110,7 @@ export const MedicamentosPage = () => {
         <p className='text-xs font-bold truncate' style={{ color: coresDe(r.cor).forte }}>
           {!r.ativo
             ? "Pausado"
-            : r.uso === "quando_precisar"
-              ? "Quando precisar"
-              : `${descreverFrequencia(r.horarios, r.dias_semana)}${r.data_fim ? ` · até ${dataBr(r.data_fim)}` : ""}`}
+            : `${descreverFrequencia(r.horarios, r.dias_semana)}${r.data_fim ? ` · até ${dataBr(r.data_fim)}` : ""}`}
         </p>
       </div>
       <ChevronRight size={20} className='text-gray-300 shrink-0' />
@@ -138,9 +132,9 @@ export const MedicamentosPage = () => {
             Meus remédios
           </h1>
           <button
-            onClick={() => navigate("/medicamentos/novo")}
-            aria-label='Cadastrar remédio'
-            title='Cadastrar remédio'
+            onClick={() => navigate("/medicamentos/novo?tipo=tratamento")}
+            aria-label='Novo tratamento'
+            title='Novo tratamento'
             className='absolute right-0 w-10 h-10 bg-brand-navy flex items-center justify-center rounded-full text-brand-blue active:scale-95 transition-transform'
           >
             <Plus size={22} strokeWidth={2.5} />
@@ -197,7 +191,7 @@ export const MedicamentosPage = () => {
 
           {podeMarcar && (
             <button
-              onClick={() => setRegistrando(true)}
+              onClick={() => navigate(`/medicamentos/novo?data=${dia}`)}
               className='w-full flex items-center justify-center gap-2 rounded-2xl bg-brand-teal text-white py-3.5 font-black uppercase tracking-wider text-sm shadow-[0_4px_0_0_rgba(0,0,0,0.15)] active:translate-y-1 active:shadow-none transition-all'
             >
               <Zap size={18} /> Tomei um remédio
@@ -301,14 +295,14 @@ export const MedicamentosPage = () => {
               <Pill size={28} />
             </div>
             <p className='text-sm text-gray-600 font-medium'>
-              Cadastre um tratamento para ver os horários na agenda, ou registre um remédio que você
-              tomou só uma vez.
+              Tomou um remédio? Toque em <b>Tomei um remédio</b> e tire uma foto da caixa. Para um
+              tratamento com horários, cadastre aqui.
             </p>
             <button
-              onClick={() => navigate("/medicamentos/novo")}
+              onClick={() => navigate("/medicamentos/novo?tipo=tratamento")}
               className='text-sm font-black uppercase tracking-widest text-brand-blue-dark'
             >
-              Cadastrar remédio
+              Novo tratamento
             </button>
           </div>
         )}
@@ -318,16 +312,7 @@ export const MedicamentosPage = () => {
             <h2 className='text-sm font-black text-brand-navy uppercase tracking-widest px-1 flex items-center gap-2'>
               <CalendarClock size={16} /> Tratamentos
             </h2>
-            {ordenar(tratamentos).map(cartaoRemedio)}
-          </section>
-        )}
-
-        {sos.length > 0 && (
-          <section className='space-y-3'>
-            <h2 className='text-sm font-black text-brand-navy uppercase tracking-widest px-1 flex items-center gap-2'>
-              <Zap size={16} /> Quando precisar
-            </h2>
-            {ordenar(sos).map(cartaoRemedio)}
+            {tratamentos.map(cartaoRemedio)}
           </section>
         )}
 
@@ -337,12 +322,6 @@ export const MedicamentosPage = () => {
         </p>
       </div>
 
-      <RegistrarDoseSheet
-        isOpen={registrando}
-        onClose={() => setRegistrando(false)}
-        dia={dia}
-        onRegistrado={() => setVersao((v) => v + 1)}
-      />
     </div>
   );
 };
