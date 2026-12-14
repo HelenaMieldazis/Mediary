@@ -122,6 +122,54 @@ class Agenda(unittest.TestCase):
                          [("Losartana", "08:00", "tomado"), ("Vitamina D", "12:00", None),
                           ("Losartana", "20:00", None)])
 
+    def test_quando_precisar_e_doses_avulsas(self):
+        agendado = self.med()
+        sos = self.med(id=2, nome="Dipirona", horarios=[], uso="quando_precisar", cor="laranja")
+        pausado_sos = self.med(id=3, nome="Antialérgico", horarios=[], uso="quando_precisar",
+                               ativo=False)
+        tomadas = {
+            (2, "14:30"): {"status": "tomado", "observacao": "Dor de cabeça"},
+            (1, "15:00"): "tomado",            # dose extra fora do horário
+            (3, "09:00"): "tomado",            # pausado depois, mas a dose existiu
+            (1, "08:00"): {"status": "pulado", "observacao": None},
+            (99, "10:00"): "tomado",           # de remédio que não é da lista: ignorado
+        }
+        doses = meds.agenda_do_dia([agendado, sos, pausado_sos], HOJE, tomadas)
+        self.assertEqual([(d["nome"], d["horario"], d["status"], d["avulsa"]) for d in doses], [
+            ("Losartana", "08:00", "pulado", False),
+            ("Antialérgico", "09:00", "tomado", True),
+            ("Dipirona", "14:30", "tomado", True),
+            ("Losartana", "15:00", "tomado", True),
+            ("Losartana", "20:00", None, False),
+        ])
+        dipirona = doses[2]
+        self.assertEqual((dipirona["observacao"], dipirona["cor"], dipirona["uso"]),
+                         ("Dor de cabeça", "laranja", "quando_precisar"))
+        self.assertTrue(meds.dose_agendada(agendado, HOJE, "20:00"))
+        self.assertFalse(meds.dose_agendada(agendado, HOJE, "15:00"))
+        self.assertFalse(meds.dose_agendada(sos, HOJE, "14:30"))
+
+
+class QuandoPrecisar(unittest.TestCase):
+    def test_sem_horarios_e_sem_termino(self):
+        m, erro = meds.validar_medicamento({"nome": "Dipirona", "dose": "1 comprimido",
+                                            "uso": "quando_precisar", "horarios": ["08:00"],
+                                            "dias_semana": [1], "data_fim": "2026-12-20"}, HOJE)
+        self.assertIsNone(erro)
+        self.assertEqual((m["uso"], m["horarios"], m["dias_semana"], m["data_fim"]),
+                         ("quando_precisar", [], [], None))
+
+    def test_uso_e_cor(self):
+        base = {"nome": "X", "dose": "1", "horarios": ["08:00"]}
+        m, _ = meds.validar_medicamento(base, HOJE)
+        self.assertEqual((m["uso"], m["cor"]), ("agendado", None))
+        m, _ = meds.validar_medicamento({**base, "cor": "verde"}, HOJE)
+        self.assertEqual(m["cor"], "verde")
+        self.assertIsNotNone(meds.validar_medicamento({**base, "cor": "#fff"}, HOJE)[1])
+        self.assertIsNotNone(meds.validar_medicamento({**base, "uso": "sempre"}, HOJE)[1])
+        # agendado continua exigindo horário
+        self.assertIsNotNone(meds.validar_medicamento({**base, "horarios": []}, HOJE)[1])
+
 
 class LerCaixa(unittest.TestCase):
     def saida(self, **extra):

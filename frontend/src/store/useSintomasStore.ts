@@ -5,10 +5,13 @@ import type {
   UpdateSintomaDTO,
 } from "../types/sintoma";
 import { sintomasService } from "../api/sintomas";
+import { medicamentosService } from "../api/medicamentos";
 
 interface SintomasState {
   sintomas: Sintoma[];
   calendarioInfo: Record<string, number>; // data -> total
+  /** Doses de remédio tomadas por dia do mês: data -> total. */
+  remediosInfo: Record<string, number>;
   isLoading: boolean;
   selectedDate: Date;
   setSelectedDate: (date: Date) => void;
@@ -23,6 +26,7 @@ interface SintomasState {
 export const useSintomasStore = create<SintomasState>((set) => ({
   sintomas: [],
   calendarioInfo: {},
+  remediosInfo: {},
   isLoading: false,
   selectedDate: new Date(),
   setSelectedDate: (date) => set({ selectedDate: date }),
@@ -38,12 +42,14 @@ export const useSintomasStore = create<SintomasState>((set) => ({
   },
 
   fetchCalendarioInfo: async (ano, mes) => {
-    try {
-      const data = await sintomasService.getCalendarioInfo(ano, mes);
-      set({ calendarioInfo: data });
-    } catch (error) {
-      console.error("Erro ao carregar calendário:", error);
-    }
+    // Sintomas e remédios em paralelo; se um falhar, o outro aparece mesmo assim.
+    const [sintomas, remedios] = await Promise.allSettled([
+      sintomasService.getCalendarioInfo(ano, mes),
+      medicamentosService.calendario(ano, mes),
+    ]);
+    if (sintomas.status === "fulfilled") set({ calendarioInfo: sintomas.value });
+    else console.error("Erro ao carregar calendário:", sintomas.reason);
+    set({ remediosInfo: remedios.status === "fulfilled" ? remedios.value : {} });
   },
 
   fetchSintomasDia: async (dataStr) => {

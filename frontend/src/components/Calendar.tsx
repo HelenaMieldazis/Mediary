@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { useSintomasStore } from '../store/useSintomasStore';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Pill } from 'lucide-react';
 
 export const Calendar: React.FC<{ onDayClick?: (day: number) => void }> = ({ onDayClick }) => {
-  const { selectedDate, setSelectedDate, calendarioInfo, fetchCalendarioInfo } = useSintomasStore();
+  const { selectedDate, setSelectedDate, calendarioInfo, remediosInfo, fetchCalendarioInfo } = useSintomasStore();
   
   // Estado para controlar qual mês estamos visualizando
   const [viewDate, setViewDate] = useState(new Date(selectedDate));
@@ -47,6 +47,11 @@ export const Calendar: React.FC<{ onDayClick?: (day: number) => void }> = ({ onD
   const hasSintomaOnDay = (day: number) => {
     const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     return !!calendarioInfo[dateStr];
+  };
+
+  const remediosNoDia = (day: number) => {
+    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return remediosInfo[dateStr] || 0;
   };
 
   const sintomaCountOnDay = (day: number) => {
@@ -93,11 +98,13 @@ export const Calendar: React.FC<{ onDayClick?: (day: number) => void }> = ({ onD
 
           const hasSintoma = hasSintomaOnDay(day);
           const sintomaCount = sintomaCountOnDay(day);
+          const remedios = remediosNoDia(day);
 
           return (
             <div key={day} className={celula}>
               <button
                 onClick={() => handleDayClick(day)}
+                aria-label={`Dia ${day}${sintomaCount ? `, ${sintomaCount} sintoma(s)` : ''}${remedios ? `, ${remedios} dose(s) de remédio` : ''}`}
                 className={`${tamanhoDia} flex flex-col items-center justify-center font-medium transition-all relative rounded-2xl
                   ${isSelected
                     ? 'bg-brand-active text-white ring-2 ring-brand-active ring-offset-2 ring-offset-brand-blue'
@@ -108,6 +115,15 @@ export const Calendar: React.FC<{ onDayClick?: (day: number) => void }> = ({ onD
                 `}
               >
                 <span>{day}</span>
+                {remedios > 0 && (
+                  <span
+                    className={`absolute -top-1 -right-1 w-[18px] h-[18px] rounded-full flex items-center justify-center ring-2
+                      ${isSelected ? 'bg-white text-brand-active ring-brand-active' : 'bg-brand-teal text-white ring-white'}
+                    `}
+                  >
+                    <Pill size={10} strokeWidth={3} />
+                  </span>
+                )}
                 {hasSintoma && (
                   sintomaCount > 1 ? (
                     <span

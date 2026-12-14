@@ -19,10 +19,13 @@ import { useSintomasStore } from "../store/useSintomasStore";
 import { Button } from "./Button";
 import { toast } from "react-toastify";
 import { getErrorMessage } from "../api/axios";
+import { RemediosDoDia } from "./RemediosDoDia";
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
+  /** Muda quando uma dose de remédio é registrada, para recarregar a lista. */
+  versaoRemedios?: number;
 }
 
 const getIconForType = (tipo: string) => {
@@ -52,7 +55,7 @@ const getIconForType = (tipo: string) => {
   }
 };
 
-export const ModalViewSintomas: React.FC<Props> = ({ isOpen, onClose }) => {
+export const ModalViewSintomas: React.FC<Props> = ({ isOpen, onClose, versaoRemedios = 0 }) => {
   const {
     sintomas,
     selectedDate,
@@ -368,7 +371,7 @@ export const ModalViewSintomas: React.FC<Props> = ({ isOpen, onClose }) => {
           <div className='animate-fade-in'>
             <div className='flex justify-between items-center mb-6'>
               <h2 className='text-lg font-black text-brand-navy'>
-                Sintomas do dia {selectedDate.toLocaleDateString()}
+                Seu dia {selectedDate.toLocaleDateString("pt-BR")}
               </h2>
               <button
                 onClick={handleClose}
@@ -378,6 +381,9 @@ export const ModalViewSintomas: React.FC<Props> = ({ isOpen, onClose }) => {
               </button>
             </div>
 
+            <h3 className='text-xs font-black text-brand-navy/60 uppercase tracking-widest mb-3'>
+              Sintomas
+            </h3>
             {isLoading ? (
               <div className='text-center py-12'>
                 <div className='animate-spin w-10 h-10 border-4 border-brand-blue border-t-transparent rounded-full mx-auto mb-4' />
@@ -386,8 +392,8 @@ export const ModalViewSintomas: React.FC<Props> = ({ isOpen, onClose }) => {
                 </p>
               </div>
             ) : sintomasDoDia.length === 0 ? (
-              <div className='text-center py-8 bg-white rounded-2xl'>
-                <p className='text-gray-400 font-medium'>
+              <div className='text-center py-4 bg-white rounded-2xl'>
+                <p className='text-sm text-gray-400 font-medium'>
                   Nenhum sintoma registrado neste dia.
                 </p>
               </div>
@@ -469,6 +475,13 @@ export const ModalViewSintomas: React.FC<Props> = ({ isOpen, onClose }) => {
                 })}
               </div>
             )}
+
+            <div className='mt-6'>
+              <RemediosDoDia
+                dia={`${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, "0")}-${String(selectedDate.getDate()).padStart(2, "0")}`}
+                versao={versaoRemedios}
+              />
+            </div>
           </div>
         )}
       </div>

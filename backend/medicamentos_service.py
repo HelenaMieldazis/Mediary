@@ -15,6 +15,13 @@ FORMAS = {
 }
 STATUS_TOMADA = ("tomado", "pulado")
 
+# "agendado": tratamento com horários (contínuo ou por alguns dias).
+# "quando_precisar": sem horários; a pessoa registra cada dose que tomar
+# (ex.: um analgésico para dor de cabeça, mesmo que seja uma dose só).
+USOS = ("agendado", "quando_precisar")
+# Cores para a pessoa diferenciar os remédios na agenda e no calendário.
+CORES = ("azul", "verde", "roxo", "rosa", "laranja", "amarelo", "vermelho", "cinza")
+
 MAX_HORARIOS = 12
 _RE_HORA = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _RE_CONTROLE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -83,26 +90,34 @@ def validar_medicamento(dados, hoje=None):
     if forma and forma not in FORMAS:
         return None, "Forma do remédio inválida."
 
-    brutos = dados.get("horarios")
-    if not isinstance(brutos, list) or not brutos:
-        return None, "Escolha pelo menos um horário."
-    horarios = []
-    for h in brutos:
-        valido = hora_valida(h)
-        if not valido:
-            return None, "Horário inválido. Use o formato HH:MM."
-        horarios.append(valido)
-    horarios = sorted(set(horarios))
-    if len(horarios) > MAX_HORARIOS:
-        return None, f"Use no máximo {MAX_HORARIOS} horários por dia."
+    uso = dados.get("uso") or "agendado"
+    if uso not in USOS:
+        return None, "Tipo de uso inválido."
+    cor = dados.get("cor") or None
+    if cor is not None and cor not in CORES:
+        return None, "Cor inválida."
 
-    dias = dados.get("dias_semana") or []
-    if not isinstance(dias, list) or any(not isinstance(d, int) or isinstance(d, bool)
-                                         or d < 0 or d > 6 for d in dias):
-        return None, "Dias da semana inválidos."
-    dias = sorted(set(dias))
-    if len(dias) == 7:
-        dias = []  # todos os dias
+    horarios, dias = [], []
+    if uso == "agendado":
+        brutos = dados.get("horarios")
+        if not isinstance(brutos, list) or not brutos:
+            return None, "Escolha pelo menos um horário."
+        for h in brutos:
+            valido = hora_valida(h)
+            if not valido:
+                return None, "Horário inválido. Use o formato HH:MM."
+            horarios.append(valido)
+        horarios = sorted(set(horarios))
+        if len(horarios) > MAX_HORARIOS:
+            return None, f"Use no máximo {MAX_HORARIOS} horários por dia."
+
+        dias = dados.get("dias_semana") or []
+        if not isinstance(dias, list) or any(not isinstance(d, int) or isinstance(d, bool)
+                                             or d < 0 or d > 6 for d in dias):
+            return None, "Dias da semana inválidos."
+        dias = sorted(set(dias))
+        if len(dias) == 7:
+            dias = []  # todos os dias
 
     if dados.get("data_inicio") in (None, ""):
         inicio = hoje
@@ -111,7 +126,7 @@ def validar_medicamento(dados, hoje=None):
         if not inicio:
             return None, "Data de início inválida."
     fim = None
-    if dados.get("data_fim") not in (None, ""):
+    if uso == "agendado" and dados.get("data_fim") not in (None, ""):
         fim = data_valida(dados.get("data_fim"))
         if not fim:
             return None, "Data de término inválida."
@@ -135,6 +150,8 @@ def validar_medicamento(dados, hoje=None):
         "observacoes": texto(dados.get("observacoes"), 500) or None,
         "codigo_barras": codigo or None,
         "ativo": dados.get("ativo") is not False,
+        "uso": uso,
+        "cor": cor,
     }, None
 
 
@@ -168,26 +185,58 @@ def vale_no_dia(med, dia):
     return not dias or dia.weekday() in dias
 
 
+def _tomada(valor):
+    """Aceita 'tomado' ou {'status': ..., 'observacao': ...}."""
+    if isinstance(valor, dict):
+        return valor.get("status"), valor.get("observacao")
+    return valor, None
+
+
+def _dose(med, horario, status, observacao, avulsa):
+    return {
+        "medicamento_id": med["id"],
+        "nome": med["nome"],
+        "dose": med["dose"],
+        "concentracao": med.get("concentracao"),
+        "forma": med.get("forma"),
+        "cor": med.get("cor"),
+        "uso": med.get("uso") or "agendado",
+        "tem_foto": bool(med.get("tem_foto")),
+        "horario": horario,
+        "status": status,
+        "observacao": observacao,
+        "avulsa": avulsa,
+    }
+
+
+def dose_agendada(med, dia, horario):
+    """Esse horário é uma dose prevista do remédio nesse dia?"""
+    return (med.get("uso") or "agendado") == "agendado" and horario in med["horarios"] \
+        and vale_no_dia(med, dia)
+
+
 def agenda_do_dia(medicamentos, dia, tomadas):
     """Doses do dia em ordem de horário.
 
     medicamentos: dicts já convertidos (horarios/dias_semana em lista, datas em date).
-    tomadas: {(medicamento_id, 'HH:MM'): 'tomado'|'pulado'} registradas nesse dia.
+    tomadas: {(medicamento_id, 'HH:MM'): 'tomado'|'pulado' ou {'status', 'observacao'}}
+             registradas nesse dia.
+    As doses previstas aparecem mesmo sem marcação. As registradas fora da agenda
+    (remédio "quando precisar" ou dose extra) aparecem como avulsas.
     """
-    doses = []
+    doses, previstas = [], set()
+    por_id = {m["id"]: m for m in medicamentos}
     for med in medicamentos:
-        if not vale_no_dia(med, dia):
+        if (med.get("uso") or "agendado") != "agendado" or not vale_no_dia(med, dia):
             continue
         for horario in med["horarios"]:
-            doses.append({
-                "medicamento_id": med["id"],
-                "nome": med["nome"],
-                "dose": med["dose"],
-                "concentracao": med.get("concentracao"),
-                "forma": med.get("forma"),
-                "tem_foto": bool(med.get("tem_foto")),
-                "horario": horario,
-                "status": tomadas.get((med["id"], horario)),
-            })
+            previstas.add((med["id"], horario))
+            status, obs = _tomada(tomadas.get((med["id"], horario)))
+            doses.append(_dose(med, horario, status, obs, False))
+    for (med_id, horario), valor in tomadas.items():
+        if (med_id, horario) in previstas or med_id not in por_id:
+            continue
+        status, obs = _tomada(valor)
+        doses.append(_dose(por_id[med_id], horario, status, obs, True))
     doses.sort(key=lambda d: (d["horario"], d["nome"].lower()))
     return doses
