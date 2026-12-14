@@ -63,12 +63,14 @@ class IntegracaoMySQL(unittest.TestCase):
             "ANTHROPIC_BASE_URL": cls.fake.url,
             "IA_LIMITE_DIARIO_INTERPRETAR": "3",
             "IA_LIMITE_DIARIO_RESUMO": "2",
+            "IA_LIMITE_DIARIO_CAIXA": "2",
         })
         cls._env.start()
         ia_service._resetar_cliente()
         conn = mediary.get_db()
         with conn.cursor() as cur:
-            for t in ("FotoPerfil", "RedefinicaoSenha", "IaUso", "Sintomas", "Usuarios"):
+            for t in ("TomadaMedicamento", "FotoMedicamento", "Medicamentos",
+                      "FotoPerfil", "RedefinicaoSenha", "IaUso", "Sintomas", "Usuarios"):
                 cur.execute(f"DROP TABLE IF EXISTS `{t}`")
         conn.commit()
         conn.close()
@@ -114,7 +116,8 @@ class IntegracaoMySQL(unittest.TestCase):
     def test_00_esquema_utf8mb4_e_coluna_da_ia(self):
         linhas = self._sql("""SELECT TABLE_NAME, TABLE_COLLATION, ENGINE FROM information_schema.TABLES
                               WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME""")
-        self.assertEqual({l[0] for l in linhas}, {"FotoPerfil", "IaUso", "RedefinicaoSenha", "Sintomas", "Usuarios"})
+        self.assertEqual({l[0] for l in linhas}, {"FotoPerfil", "IaUso", "RedefinicaoSenha", "Sintomas", "Usuarios",
+                                                   "Medicamentos", "FotoMedicamento", "TomadaMedicamento"})
         for _, coll, engine in linhas:
             self.assertEqual((coll, engine), ("utf8mb4_unicode_ci", "InnoDB"))
         # ADD COLUMN idempotente: remove a coluna e o init_db a recria.
@@ -555,6 +558,157 @@ class IntegracaoMySQL(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/usuario/foto", headers=ha).status_code, 200)
         self.assertFalse(self.client.get("/api/me", headers=ha).get_json()["tem_foto"])
         self.assertEqual(self.client.get("/api/usuario/foto", headers=ha).status_code, 404)
+
+    # ── agenda de remédios ──
+    def _remedio(self, h, **campos):
+        corpo = {"nome": "Losartana", "dose": "1 comprimido", "horarios": ["20:00", "08:00"]}
+        corpo.update(campos)
+        r = self.client.post("/api/medicamentos", json=corpo, headers=h)
+        self.assertEqual(r.status_code, 201, r.get_json())
+        return r.get_json()
+
+    def test_medicamentos_crud_agenda_e_isolamento(self):
+        ha, _ = self._novo_usuario("Rita Remédio", "rita.remedio@exemplo.com")
+        hb, _ = self._novo_usuario("Sérgio", "sergio.remedio@exemplo.com")
+        hoje = mediary._hoje_local()
+        ontem = hoje - timedelta(days=1)
+
+        self.assertEqual(self.client.get("/api/medicamentos", headers=ha).get_json(), [])
+        self.assertEqual(self.client.get("/api/medicamentos", headers=ha.copy() | {"Authorization": "x"}).status_code, 401)
+
+        med = self._remedio(ha, principio_ativo="losartana potássica", concentracao="50 mg",
+                            forma="comprimido", codigo_barras="7891234567895",
+                            data_inicio=ontem.isoformat(), observacoes="Tomar com água 💧")
+        self.assertEqual((med["horarios"], med["dias_semana"], med["forma"], med["tem_foto"], med["ativo"]),
+                         (["08:00", "20:00"], [], "COMPRIMIDO", False, True))
+        self.assertEqual(med["data_inicio"], ontem.isoformat())
+        self.assertEqual(med["observacoes"], "Tomar com água 💧")
+        vit = self._remedio(ha, nome="Vitamina D", dose="10 gotas", horarios=["12:00"],
+                            dias_semana=[hoje.weekday()])
+
+        # Validação.
+        for ruim in ({"nome": "", "dose": "1", "horarios": ["08:00"]},
+                     {"nome": "X", "dose": "1", "horarios": ["25:00"]},
+                     {"nome": "X", "dose": "1", "horarios": ["08:00"], "codigo_barras": "123"}):
+            self.assertEqual(self.client.post("/api/medicamentos", json=ruim, headers=ha).status_code, 400)
+
+        # Agenda de hoje: ordenada por horário.
+        ag = self.client.get(f"/api/medicamentos/agenda?data={hoje.isoformat()}", headers=ha).get_json()
+        self.assertEqual([(d["nome"], d["horario"], d["status"]) for d in ag["doses"]],
+                         [("Losartana", "08:00", None), ("Vitamina D", "12:00", None), ("Losartana", "20:00", None)])
+        self.assertEqual(self.client.get("/api/medicamentos/agenda?data=amanha", headers=ha).status_code, 400)
+
+        # Marcar, trocar e desfazer.
+        url = f"/api/medicamentos/{med['id']}/tomadas"
+        r = self.client.post(url, json={"data": hoje.isoformat(), "horario": "08:00", "status": "tomado"}, headers=ha)
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.client.post(url, json={"data": hoje.isoformat(), "horario": "08:00", "status": "pulado"}, headers=ha)
+        self.assertEqual(self._sql("SELECT COUNT(*), MAX(status) FROM TomadaMedicamento WHERE medicamento_id=%s",
+                                   (med["id"],))[0], (1, "pulado"))
+        ag = self.client.get("/api/medicamentos/agenda", headers=ha).get_json()
+        self.assertEqual(ag["doses"][0]["status"], "pulado")
+        self.client.delete(url, json={"data": hoje.isoformat(), "horario": "08:00"}, headers=ha)
+        self.assertEqual(self._sql("SELECT COUNT(*) FROM TomadaMedicamento WHERE medicamento_id=%s", (med["id"],))[0][0], 0)
+        # Dose que não existe, dia futuro, dia antes do início, status inválido.
+        for corpo in ({"data": hoje.isoformat(), "horario": "09:00", "status": "tomado"},
+                      {"data": (hoje + timedelta(days=5)).isoformat(), "horario": "08:00", "status": "tomado"},
+                      {"data": (ontem - timedelta(days=1)).isoformat(), "horario": "08:00", "status": "tomado"},
+                      {"data": hoje.isoformat(), "horario": "08:00", "status": "talvez"}):
+            self.assertEqual(self.client.post(url, json=corpo, headers=ha).status_code, 400, corpo)
+
+        # Outra pessoa não vê, não edita, não marca e não apaga.
+        self.assertEqual(self.client.get("/api/medicamentos", headers=hb).get_json(), [])
+        self.assertEqual(self.client.get("/api/medicamentos/agenda", headers=hb).get_json()["doses"], [])
+        self.assertEqual(self.client.get(f"/api/medicamentos/{med['id']}", headers=hb).status_code, 404)
+        self.assertEqual(self.client.put(f"/api/medicamentos/{med['id']}", headers=hb,
+                                         json={"nome": "Hack", "dose": "1", "horarios": ["08:00"]}).status_code, 404)
+        self.assertEqual(self.client.post(url, headers=hb, json={"data": hoje.isoformat(), "horario": "08:00",
+                                                                 "status": "tomado"}).status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/medicamentos/{med['id']}", headers=hb).status_code, 404)
+        self.assertEqual(self.client.get(f"/api/medicamentos/{med['id']}/foto", headers=hb).status_code, 404)
+        self.assertEqual(self._sql("SELECT nome FROM Medicamentos WHERE id=%s", (med["id"],))[0][0], "Losartana")
+
+        # Editar: pausar tira da agenda.
+        corpo = {"nome": "Vitamina D3", "dose": "10 gotas", "horarios": ["12:00"], "ativo": False}
+        r = self.client.put(f"/api/medicamentos/{vit['id']}", json=corpo, headers=ha)
+        self.assertEqual((r.status_code, r.get_json()["nome"], r.get_json()["ativo"]), (200, "Vitamina D3", False))
+        ag = self.client.get("/api/medicamentos/agenda", headers=ha).get_json()
+        self.assertNotIn("Vitamina D3", {d["nome"] for d in ag["doses"]})
+
+        # Foto do remédio: guardada sem cortar, sem metadados, só para o dono.
+        r = self.client.put(f"/api/medicamentos/{med['id']}/foto", headers=ha, content_type="multipart/form-data",
+                            data={"foto": (io.BytesIO(self._imagem(tamanho=(1600, 900), gps=True)), "caixa.jpg")})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        r = self.client.get(f"/api/medicamentos/{med['id']}/foto", headers=ha)
+        from PIL import Image
+        self.assertEqual(Image.open(io.BytesIO(r.data)).size, (800, 450))
+        self.assertNotIn(b"CameraFalsa", r.data)
+        self.assertTrue(self.client.get(f"/api/medicamentos/{med['id']}", headers=ha).get_json()["tem_foto"])
+        r = self.client.put(f"/api/medicamentos/{med['id']}/foto", headers=ha, content_type="multipart/form-data",
+                            data={"foto": (io.BytesIO(b"nada"), "x.jpg")})
+        self.assertEqual(r.status_code, 400)
+
+        # Marcar uma dose e excluir o remédio apaga foto e marcações (cascade).
+        self.client.post(url, json={"data": hoje.isoformat(), "horario": "20:00", "status": "tomado"}, headers=ha)
+        self.assertEqual(self.client.delete(f"/api/medicamentos/{med['id']}", headers=ha).status_code, 200)
+        self.assertEqual(self._sql("SELECT COUNT(*) FROM FotoMedicamento WHERE medicamento_id=%s", (med["id"],))[0][0], 0)
+        self.assertEqual(self._sql("SELECT COUNT(*) FROM TomadaMedicamento WHERE medicamento_id=%s", (med["id"],))[0][0], 0)
+        self.assertEqual(self.client.get(f"/api/medicamentos/{med['id']}", headers=ha).status_code, 404)
+
+    def test_ia_ler_caixa_do_remedio(self):
+        h, uid = self._novo_usuario("Tânia Caixa", "tania.caixa@exemplo.com")
+        foto = {"foto": (io.BytesIO(self._imagem(tamanho=(3000, 2000), gps=True)), "caixa.jpg")}
+        rota = "/api/ia/medicamento/ler-caixa"
+
+        r = self.client.post(rota, headers=h, content_type="multipart/form-data", data=dict(foto))
+        self.assertEqual((r.status_code, r.get_json()["codigo"]), (403, "consentimento_necessario"))
+        self.assertEqual(self.fake.requisicoes, [])
+        self.client.post("/api/ia/consentimento", json={"aceito": True}, headers=h)
+
+        self.fake.responder_json({"e_embalagem_de_remedio": True, "legivel": True, "nome": "Dipirona Monoidratada",
+                                  "principio_ativo": "dipirona monoidratada", "concentracao": "500 mg",
+                                  "forma": "COMPRIMIDO", "quantidade": "10 comprimidos",
+                                  "codigo_barras": "7891234567890"})
+        foto = {"foto": (io.BytesIO(self._imagem(tamanho=(3000, 2000), gps=True)), "caixa.jpg")}
+        r = self.client.post(rota, headers=h, content_type="multipart/form-data", data=foto)
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(r.get_json(), {"nome": "Dipirona Monoidratada", "principio_ativo": "dipirona monoidratada",
+                                        "concentracao": "500 mg", "forma": "COMPRIMIDO",
+                                        "quantidade": "10 comprimidos", "codigo_barras": ""})  # verificador errado
+        # Nada foi gravado: a pessoa confere e salva depois.
+        self.assertEqual(self._sql("SELECT COUNT(*) FROM Medicamentos WHERE usuario_id=%s", (uid,))[0][0], 0)
+
+        # O que foi para a API: imagem reduzida, sem EXIF/GPS, sem nome ou e-mail.
+        import base64
+        from PIL import Image
+        body = self.fake.requisicoes[-1]["body"]
+        self.assertEqual(body["model"], "claude-haiku-5-5")
+        bloco = body["messages"][0]["content"][0]
+        self.assertEqual((bloco["type"], bloco["source"]["media_type"]), ("image", "image/jpeg"))
+        enviada = base64.b64decode(bloco["source"]["data"])
+        self.assertEqual(Image.open(io.BytesIO(enviada)).size, (1568, 1045))
+        self.assertNotIn(b"CameraFalsa", enviada)
+        self.assertNotIn("Tânia", str(body))
+        self.assertNotIn("tania.caixa", str(body))
+        self.assertEqual(self._total_uso(uid, "caixa")[1], 1)
+
+        # Foto que não é de remédio: 422 (o uso conta, a IA trabalhou).
+        self.fake.responder_json({"e_embalagem_de_remedio": False, "legivel": False, "nome": "", "principio_ativo": "",
+                                  "concentracao": "", "forma": "", "quantidade": "", "codigo_barras": ""})
+        foto = {"foto": (io.BytesIO(self._imagem()), "gato.jpg")}
+        r = self.client.post(rota, headers=h, content_type="multipart/form-data", data=foto)
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(self._total_uso(uid, "caixa")[1], 2)
+
+        # Limite diário (2) atingido: bloqueia antes de chamar a IA.
+        n = len(self.fake.requisicoes)
+        foto = {"foto": (io.BytesIO(self._imagem()), "caixa.jpg")}
+        self.assertEqual(self.client.post(rota, headers=h, content_type="multipart/form-data", data=foto).status_code, 429)
+        self.assertEqual(len(self.fake.requisicoes), n)
+        # Imagem inválida nem chega a gastar cota.
+        r = self.client.post(rota, headers=h, content_type="multipart/form-data",
+                             data={"foto": (io.BytesIO(b"texto"), "x.jpg")})
+        self.assertEqual(r.status_code, 400)
 
     def test_ia_desligada_sem_chave(self):
         h, _ = self._novo_usuario("Júlia", "julia.semchave@exemplo.com")

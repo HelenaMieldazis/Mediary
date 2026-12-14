@@ -24,6 +24,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 import ia_service
 import email_service
+import medicamentos_service as meds
 from relatorio_pdf import gerar_pdf_relatorio
 
 load_dotenv()
@@ -285,6 +286,56 @@ def init_db():
                 KEY ix_redefinicao_usuario (usuario_id, criado_em),
                 CONSTRAINT fk_redefinicao_usuario FOREIGN KEY (usuario_id)
                     REFERENCES Usuarios(id) ON DELETE CASCADE
+            ) {_OPCOES_TABELA}
+        """)
+        # ── Agenda de remédios ──
+        # horarios = "08:00,20:00"; dias_semana = "0,2,4" (0 = segunda; vazio = todos os dias).
+        cursor.execute(f"""
+            CREATE TABLE IF NOT EXISTS Medicamentos (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                usuario_id INT NOT NULL,
+                nome VARCHAR(120) NOT NULL,
+                principio_ativo VARCHAR(160) NULL,
+                concentracao VARCHAR(60) NULL,
+                forma VARCHAR(20) NULL,
+                dose VARCHAR(60) NOT NULL,
+                horarios VARCHAR(120) NOT NULL,
+                dias_semana VARCHAR(20) NOT NULL DEFAULT '',
+                data_inicio DATE NOT NULL,
+                data_fim DATE NULL,
+                observacoes TEXT NULL,
+                codigo_barras VARCHAR(14) NULL,
+                ativo TINYINT(1) NOT NULL DEFAULT 1,
+                criado_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                atualizado_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                KEY ix_medicamentos_usuario (usuario_id, ativo),
+                CONSTRAINT fk_medicamentos_usuario FOREIGN KEY (usuario_id)
+                    REFERENCES Usuarios(id) ON DELETE CASCADE
+            ) {_OPCOES_TABELA}
+        """)
+        # Foto do remédio (JPEG reprocessado pelo servidor, sem metadados).
+        cursor.execute(f"""
+            CREATE TABLE IF NOT EXISTS FotoMedicamento (
+                medicamento_id INT NOT NULL PRIMARY KEY,
+                imagem MEDIUMBLOB NOT NULL,
+                atualizado_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT fk_fotomed_medicamento FOREIGN KEY (medicamento_id)
+                    REFERENCES Medicamentos(id) ON DELETE CASCADE
+            ) {_OPCOES_TABELA}
+        """)
+        # Cada dose marcada como tomada ou pulada (uma linha por remédio, dia e horário).
+        cursor.execute(f"""
+            CREATE TABLE IF NOT EXISTS TomadaMedicamento (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                medicamento_id INT NOT NULL,
+                data DATE NOT NULL,
+                horario CHAR(5) NOT NULL,
+                status VARCHAR(10) NOT NULL,
+                registrado_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_tomada (medicamento_id, data, horario),
+                KEY ix_tomada_data (data),
+                CONSTRAINT fk_tomada_medicamento FOREIGN KEY (medicamento_id)
+                    REFERENCES Medicamentos(id) ON DELETE CASCADE
             ) {_OPCOES_TABELA}
         """)
         conn.commit()
@@ -585,10 +636,12 @@ FOTO_FORMATOS = {"JPEG", "PNG", "WEBP"}
 MSG_FOTO_INVALIDA = "Não consegui ler essa imagem. Envie uma foto JPG, PNG ou WEBP."
 
 
-def processar_foto(dados):
-    """Valida e normaliza a foto: só JPEG/PNG/WEBP, gira conforme o EXIF, recorta no
-    centro em quadrado de 256x256 e regrava em JPEG. Regravar apaga todos os
-    metadados (inclusive a localização GPS da câmera). Lança ValueError se inválida."""
+def processar_foto(dados, lado=FOTO_LADO, quadrado=True):
+    """Valida e normaliza a foto: só JPEG/PNG/WEBP, gira conforme o EXIF e regrava em
+    JPEG. quadrado=True recorta no centro (lado x lado); quadrado=False só reduz para
+    caber em lado x lado, sem cortar (para a caixa do remédio continuar legível).
+    Regravar apaga todos os metadados (inclusive a localização GPS da câmera).
+    Lança ValueError se inválida."""
     if not dados:
         raise ValueError("Escolha uma foto.")
     try:
@@ -609,9 +662,12 @@ def processar_foto(dados):
                     img = fundo
                 else:
                     img = img.convert("RGB")
-                img = ImageOps.fit(img, (FOTO_LADO, FOTO_LADO), Image.Resampling.LANCZOS)
+                if quadrado:
+                    img = ImageOps.fit(img, (lado, lado), Image.Resampling.LANCZOS)
+                else:
+                    img.thumbnail((lado, lado), Image.Resampling.LANCZOS)
                 saida = BytesIO()
-                img.save(saida, format="JPEG", quality=85, optimize=True)
+                img.save(saida, format="JPEG", quality=88 if not quadrado else 85, optimize=True)
                 return saida.getvalue()
     except ValueError:
         raise
@@ -1236,6 +1292,287 @@ def api_ia_relatorio_pdf():
         log_erro("api_ia_relatorio_pdf (geração do PDF)", e)
         return jsonify({"error": "Não foi possível gerar o relatório em PDF no momento."}), 500
     return _enviar_pdf(pdf)
+
+
+# ── Agenda de remédios ────────────────────────────────────────────────────────
+
+FOTO_MED_LADO = 800        # foto guardada no cadastro do remédio
+FOTO_LEITURA_LADO = 1568   # foto enviada à IA para ler a caixa (não é guardada)
+MSG_MED_NAO_ENCONTRADO = "Remédio não encontrado."
+
+_COLUNAS_MED = """m.id, m.nome, m.principio_ativo, m.concentracao, m.forma, m.dose, m.horarios,
+    m.dias_semana, m.data_inicio, m.data_fim, m.observacoes, m.codigo_barras, m.ativo,
+    m.criado_em, (f.medicamento_id IS NOT NULL) AS tem_foto"""
+
+
+def _med_da_linha(row):
+    med = dict(row)
+    med["horarios"] = meds.horarios_do_banco(med["horarios"])
+    med["dias_semana"] = meds.dias_do_banco(med["dias_semana"])
+    med["ativo"] = bool(med["ativo"])
+    med["tem_foto"] = bool(med["tem_foto"])
+    return med
+
+
+def _buscar_medicamentos(cursor, uid, med_id=None):
+    sql = f"""SELECT {_COLUNAS_MED} FROM Medicamentos m
+              LEFT JOIN FotoMedicamento f ON f.medicamento_id = m.id
+              WHERE m.usuario_id = %s"""
+    params = [uid]
+    if med_id is not None:
+        sql += " AND m.id = %s"
+        params.append(med_id)
+    sql += " ORDER BY m.ativo DESC, m.nome"
+    cursor.execute(sql, params)
+    return [_med_da_linha(r) for r in cursor.fetchall()]
+
+
+def _valores_med(m):
+    return (m["nome"], m["principio_ativo"], m["concentracao"], m["forma"], m["dose"],
+            meds.horarios_para_banco(m["horarios"]), meds.dias_para_banco(m["dias_semana"]),
+            m["data_inicio"], m["data_fim"], m["observacoes"], m["codigo_barras"], int(m["ativo"]))
+
+
+def _hoje_local():
+    return datetime.now(FUSO_COTA_IA).date()
+
+
+@app.route("/api/medicamentos", methods=["GET", "POST"])
+@login_required
+def api_medicamentos():
+    uid = request.current_user["usuario_id"]
+    if request.method == "POST":
+        med, erro = meds.validar_medicamento(request.get_json(silent=True), hoje=_hoje_local())
+        if erro:
+            return jsonify({"error": erro}), 400
+        try:
+            conn = get_db()
+            try:
+                cursor = conn.cursor(DictCursor)
+                cursor.execute("""INSERT INTO Medicamentos (nome, principio_ativo, concentracao, forma,
+                                      dose, horarios, dias_semana, data_inicio, data_fim, observacoes,
+                                      codigo_barras, ativo, usuario_id)
+                                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                               _valores_med(med) + (uid,))
+                novo_id = cursor.lastrowid
+                conn.commit()
+                criado = _buscar_medicamentos(cursor, uid, novo_id)[0]
+            finally:
+                conn.close()
+        except Exception as e:
+            log_erro("api_medicamentos (POST)", e)
+            return jsonify({"error": MSG_ERRO_BANCO}), 500
+        return jsonify(criado), 201
+
+    try:
+        conn = get_db()
+        try:
+            lista = _buscar_medicamentos(conn.cursor(DictCursor), uid)
+        finally:
+            conn.close()
+    except Exception as e:
+        log_erro("api_medicamentos (GET)", e)
+        return jsonify({"error": MSG_ERRO_BANCO}), 500
+    return jsonify(lista)
+
+
+@app.route("/api/medicamentos/<int:med_id>", methods=["GET", "PUT", "DELETE"])
+@login_required
+def api_medicamento_detalhe(med_id):
+    uid = request.current_user["usuario_id"]
+    med = None
+    if request.method == "PUT":
+        med, erro = meds.validar_medicamento(request.get_json(silent=True), hoje=_hoje_local())
+        if erro:
+            return jsonify({"error": erro}), 400
+    try:
+        conn = get_db()
+        try:
+            cursor = conn.cursor(DictCursor)
+            # Sempre filtrando por usuario_id: ninguém mexe no remédio de outra pessoa.
+            if request.method == "DELETE":
+                cursor.execute("DELETE FROM Medicamentos WHERE id = %s AND usuario_id = %s", (med_id, uid))
+                conn.commit()
+                if cursor.rowcount == 0:
+                    return jsonify({"error": MSG_MED_NAO_ENCONTRADO}), 404
+                return jsonify({"message": "Remédio excluído."})
+            if request.method == "PUT":
+                cursor.execute("""UPDATE Medicamentos SET nome=%s, principio_ativo=%s, concentracao=%s,
+                                      forma=%s, dose=%s, horarios=%s, dias_semana=%s, data_inicio=%s,
+                                      data_fim=%s, observacoes=%s, codigo_barras=%s, ativo=%s
+                                  WHERE id = %s AND usuario_id = %s""",
+                               _valores_med(med) + (med_id, uid))
+                conn.commit()
+            encontrados = _buscar_medicamentos(cursor, uid, med_id)
+        finally:
+            conn.close()
+    except Exception as e:
+        log_erro(f"api_medicamento_detalhe ({request.method})", e)
+        return jsonify({"error": MSG_ERRO_BANCO}), 500
+    if not encontrados:
+        return jsonify({"error": MSG_MED_NAO_ENCONTRADO}), 404
+    return jsonify(encontrados[0])
+
+
+@app.route("/api/medicamentos/<int:med_id>/foto", methods=["GET", "PUT", "DELETE"])
+@login_required
+def api_medicamento_foto(med_id):
+    uid = request.current_user["usuario_id"]
+    jpeg = None
+    if request.method == "PUT":
+        arquivo = request.files.get("foto")
+        try:
+            jpeg = processar_foto(arquivo.read() if arquivo else b"", FOTO_MED_LADO, quadrado=False)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+    try:
+        conn = get_db()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM Medicamentos WHERE id = %s AND usuario_id = %s", (med_id, uid))
+            if not cursor.fetchone():
+                return jsonify({"error": MSG_MED_NAO_ENCONTRADO}), 404
+            if request.method == "PUT":
+                cursor.execute("""INSERT INTO FotoMedicamento (medicamento_id, imagem) VALUES (%s, %s)
+                                  ON DUPLICATE KEY UPDATE imagem = VALUES(imagem)""", (med_id, jpeg))
+                conn.commit()
+                return jsonify({"message": "Foto salva!", "tem_foto": True})
+            if request.method == "DELETE":
+                cursor.execute("DELETE FROM FotoMedicamento WHERE medicamento_id = %s", (med_id,))
+                conn.commit()
+                return jsonify({"message": "Foto removida.", "tem_foto": False})
+            cursor.execute("SELECT imagem FROM FotoMedicamento WHERE medicamento_id = %s", (med_id,))
+            row = cursor.fetchone()
+        finally:
+            conn.close()
+    except Exception as e:
+        log_erro(f"api_medicamento_foto ({request.method})", e)
+        return jsonify({"error": MSG_ERRO_BANCO}), 500
+    if not row:
+        return jsonify({"error": "Este remédio não tem foto."}), 404
+    resposta = send_file(BytesIO(row[0]), mimetype="image/jpeg")
+    resposta.headers["Cache-Control"] = "private, no-store"
+    return resposta
+
+
+def _dia_da_agenda(valor):
+    """Dia pedido na agenda: até 1 ano para trás e 1 ano para frente."""
+    dia = meds.data_valida(valor) if valor else _hoje_local()
+    if not dia or abs((dia - _hoje_local()).days) > 366:
+        return None
+    return dia
+
+
+@app.route("/api/medicamentos/agenda")
+@login_required
+def api_medicamentos_agenda():
+    uid = request.current_user["usuario_id"]
+    dia = _dia_da_agenda(request.args.get("data"))
+    if not dia:
+        return jsonify({"error": MSG_DATA_INVALIDA}), 400
+    try:
+        conn = get_db()
+        try:
+            cursor = conn.cursor(DictCursor)
+            lista = _buscar_medicamentos(cursor, uid)
+            cursor.execute("""SELECT t.medicamento_id, t.horario, t.status FROM TomadaMedicamento t
+                              JOIN Medicamentos m ON m.id = t.medicamento_id
+                              WHERE m.usuario_id = %s AND t.data = %s""", (uid, dia))
+            tomadas = {(r["medicamento_id"], r["horario"]): r["status"] for r in cursor.fetchall()}
+        finally:
+            conn.close()
+    except Exception as e:
+        log_erro("api_medicamentos_agenda", e)
+        return jsonify({"error": MSG_ERRO_BANCO}), 500
+    return jsonify({"data": dia.isoformat(), "doses": meds.agenda_do_dia(lista, dia, tomadas)})
+
+
+@app.route("/api/medicamentos/<int:med_id>/tomadas", methods=["POST", "DELETE"])
+@login_required
+def api_medicamento_tomada(med_id):
+    """Marca uma dose como tomada/pulada (POST) ou desfaz a marcação (DELETE)."""
+    uid = request.current_user["usuario_id"]
+    data = request.get_json(silent=True) or {}
+    dia = meds.data_valida(data.get("data")) if data.get("data") else None
+    horario = meds.hora_valida(data.get("horario"))
+    if not dia or not horario:
+        return jsonify({"error": "Informe o dia e o horário da dose."}), 400
+    hoje = _hoje_local()
+    # Margem de 1 dia para o fuso do celular; não se marca dose de dias futuros.
+    if dia > hoje + timedelta(days=1) or dia < hoje - timedelta(days=366):
+        return jsonify({"error": "Só dá para marcar doses de hoje ou de dias anteriores."}), 400
+    status = data.get("status")
+    if request.method == "POST" and status not in meds.STATUS_TOMADA:
+        return jsonify({"error": "Status inválido."}), 400
+    try:
+        conn = get_db()
+        try:
+            cursor = conn.cursor(DictCursor)
+            encontrados = _buscar_medicamentos(cursor, uid, med_id)
+            if not encontrados:
+                return jsonify({"error": MSG_MED_NAO_ENCONTRADO}), 404
+            if request.method == "DELETE":
+                cursor.execute("""DELETE FROM TomadaMedicamento
+                                  WHERE medicamento_id = %s AND data = %s AND horario = %s""",
+                               (med_id, dia, horario))
+                conn.commit()
+                return jsonify({"status": None})
+            med = encontrados[0]
+            if horario not in med["horarios"] or not meds.vale_no_dia(med, dia):
+                return jsonify({"error": "Esse remédio não tem dose nesse dia e horário."}), 400
+            cursor.execute("""INSERT INTO TomadaMedicamento (medicamento_id, data, horario, status)
+                              VALUES (%s, %s, %s, %s)
+                              ON DUPLICATE KEY UPDATE status = VALUES(status)""",
+                           (med_id, dia, horario, status))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        log_erro(f"api_medicamento_tomada ({request.method})", e)
+        return jsonify({"error": MSG_ERRO_BANCO}), 500
+    return jsonify({"status": status})
+
+
+@app.route("/api/ia/medicamento/ler-caixa", methods=["POST"])
+@login_required
+def api_ia_ler_caixa():
+    """A IA lê a foto da caixa e devolve um rascunho (nome, princípio ativo, concentração,
+    forma, quantidade, código de barras). NÃO grava nada e NÃO guarda a foto: a pessoa
+    confere o rascunho, completa dose e horários e só então salva."""
+    uid = request.current_user["usuario_id"]
+    arquivo = request.files.get("foto")
+    try:
+        jpeg = processar_foto(arquivo.read() if arquivo else b"", FOTO_LEITURA_LADO, quadrado=False)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    limite = _limite_ia("IA_LIMITE_DIARIO_CAIXA", 20)
+    try:
+        bloqueio, dia_reservado = _bloqueio_ia(uid, "caixa", limite)
+    except Exception as e:
+        log_erro("api_ia_ler_caixa (bloqueio)", e)
+        return jsonify({"error": MSG_ERRO_BANCO}), 500
+    if bloqueio:
+        return bloqueio
+
+    try:
+        resultado = ia_service.ler_caixa_medicamento(jpeg)
+    except ia_service.IAIndisponivel:
+        liberar_uso_ia(uid, "caixa", dia_reservado)
+        return jsonify({"error": "O assistente de IA está indisponível agora. Preencha os dados à mão ou tente de novo em instantes."}), 503
+    except ia_service.IASaidaInvalida:
+        liberar_uso_ia(uid, "caixa", dia_reservado)
+        return jsonify({"error": "Não consegui ler essa foto. Tente de novo ou preencha à mão."}), 422
+    except Exception as e:
+        liberar_uso_ia(uid, "caixa", dia_reservado)
+        log_erro("api_ia_ler_caixa", e)
+        return jsonify({"error": MSG_ERRO_INTERNO}), 500
+
+    if resultado["situacao"] == "nao_e_remedio":
+        return jsonify({"error": "Não encontrei uma embalagem de remédio nessa foto. Fotografe a frente da caixa."}), 422
+    if resultado["situacao"] == "ilegivel":
+        return jsonify({"error": "Não consegui ler o nome do remédio. Tente uma foto mais de perto, com boa luz e sem reflexo."}), 422
+    return jsonify(resultado["rascunho"])
 
 
 @app.route('/api/health')
