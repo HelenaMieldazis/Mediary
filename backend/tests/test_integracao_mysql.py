@@ -677,6 +677,9 @@ class IntegracaoMySQL(unittest.TestCase):
         r = self.client.post(url, json={"data": hoje.isoformat(), "horario": "14:30", "status": "tomado",
                                         "observacao": "  Dor de cabeça  "}, headers=ha)
         self.assertEqual(r.status_code, 200, r.get_json())
+        # Registrar de novo no mesmo minuto, sem motivo, não apaga o motivo anterior.
+        self.client.post(url, json={"data": hoje.isoformat(), "horario": "14:30", "status": "tomado"},
+                         headers=ha)
         # Dose avulsa não pode ser "pulada".
         r = self.client.post(url, json={"data": hoje.isoformat(), "horario": "16:00", "status": "pulado"},
                              headers=ha)

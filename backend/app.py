@@ -1570,7 +1570,7 @@ def api_medicamento_tomada(med_id):
                                                              observacao)
                               VALUES (%s, %s, %s, %s, %s)
                               ON DUPLICATE KEY UPDATE status = VALUES(status),
-                                                      observacao = VALUES(observacao)""",
+                                  observacao = COALESCE(VALUES(observacao), observacao)""",
                            (med_id, dia, horario, status, observacao))
             conn.commit()
         finally:
