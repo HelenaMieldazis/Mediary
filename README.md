@@ -15,6 +15,8 @@
 - **Registro de sintomas** com tipo, subtipo, descrição, início e fim
 - **Edição e exclusão** de registros existentes
 - **Gerenciamento de perfil** (nome, e-mail, senha)
+- **Agenda de remédios**: dose, horários fixos ou "a cada X horas", dias da semana, início/término, foto da caixa e marcação de cada dose (tomei/pulei)
+- **Leitura da caixa com IA** (opcional): a IA lê nome, concentração, forma e código de barras impressos. Dose e horários sempre vêm da receita, preenchidos pela pessoa
 - **PWA instalável** — funciona offline e pode ser adicionado à tela inicial
 - **API REST** própria, separada do frontend
 
@@ -88,8 +90,8 @@ O backend cria as tabelas sozinho ao subir (`init_db`).
 | `FRONTEND_URL` | URL(s) do frontend permitidas no CORS, separadas por vírgula |
 | `AMBIENTE` | `producao` exige `SECRET_KEY` e tira `localhost` do CORS |
 | `ANTHROPIC_API_KEY` | Chave da API da Anthropic (sem ela, a IA fica oculta) |
-| `IA_MODELO_EXTRACAO`, `IA_MODELO_RESUMO` | Modelos da IA (padrões: `claude-haiku-5-5`, `claude-sonnet-5-5`) |
-| `IA_LIMITE_DIARIO_INTERPRETAR`, `IA_LIMITE_DIARIO_RESUMO` | Cota diária por usuário (padrões: 40 e 10) |
+| `IA_MODELO_EXTRACAO`, `IA_MODELO_RESUMO`, `IA_MODELO_CAIXA` | Modelos da IA (padrões: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`) |
+| `IA_LIMITE_DIARIO_INTERPRETAR`, `IA_LIMITE_DIARIO_RESUMO`, `IA_LIMITE_DIARIO_CAIXA` | Cota diária por usuário (padrões: 40, 10 e 20) |
 | `EMAIL_REMETENTE` | Remetente do e-mail de "Esqueci minha senha" (Amazon SES). Sem ela, em desenvolvimento o link aparece no log |
 | `APP_URL` | Endereço público do site, usado no link do e-mail |
 | `SES_REGIAO` | Região do SES (padrão: `AWS_REGION` ou `sa-east-1`) |

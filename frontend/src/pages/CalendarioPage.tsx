@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSintomasStore } from "../store/useSintomasStore";
 import { useAuthStore } from "../store/useAuthStore";
-import { Calendar as CalendarIcon, User, Plus, Sparkles, FileText } from "lucide-react";
+import { Calendar as CalendarIcon, User, Plus, Sparkles, FileText, Pill } from "lucide-react";
 import { Calendar } from "../components/Calendar";
 import { BottomSheetAddSintoma } from "../components/BottomSheetAddSintoma";
 import { ModalViewSintomas } from "../components/ModalViewSintomas";
@@ -64,6 +64,14 @@ export const CalendarioPage = () => {
           </button>
 
           <div className='flex items-center gap-2'>
+            <button
+              onClick={() => navigate("/medicamentos")}
+              aria-label='Meus remédios'
+              title='Meus remédios'
+              className='w-11 h-11 border-2 border-white/20 rounded-2xl flex items-center justify-center bg-white/10 text-white active:scale-90 transition-all shadow-lg backdrop-blur-sm'
+            >
+              <Pill size={22} strokeWidth={2} />
+            </button>
             {iaDisponivel && (
               <button
                 onClick={() => navigate("/resumo-ia")}

@@ -32,7 +32,7 @@ export const ConsentimentoIA: React.FC<Props> = ({ onAceitar, onRecusar }) => {
       </div>
 
       <p className='text-sm text-gray-600 font-medium'>
-        Para ajudar você a registrar sintomas e a montar o resumo para a consulta, o Mediary usa
+        Para ajudar você a registrar sintomas, ler a caixa dos remédios e montar o resumo para a consulta, o Mediary usa
         inteligência artificial. Antes de começar, saiba como seus dados são tratados:
       </p>
 
@@ -40,6 +40,11 @@ export const ConsentimentoIA: React.FC<Props> = ({ onAceitar, onRecusar }) => {
         <li>
           O que você escreve ou fala, e os sintomas que você registrou, são enviados para a{" "}
           <b>Anthropic</b>, empresa responsável pelo modelo de IA, apenas para gerar a resposta.
+        </li>
+        <li>
+          Se você usar a <b>leitura da caixa do remédio</b>, a foto é enviada para a IA só para ler
+          o que está impresso, e não fica guardada para isso. Evite fotografar receitas ou papéis
+          com seu nome.
         </li>
         <li>
           Seu <b>nome e e-mail não são enviados</b>.
