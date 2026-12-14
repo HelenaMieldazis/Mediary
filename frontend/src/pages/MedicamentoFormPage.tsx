@@ -3,14 +3,13 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   CalendarClock,
   Camera,
-  Check,
   ChevronLeft,
-  ChevronRight,
+  ImageUp,
   Info,
   Loader2,
   Minus,
   Plus,
-  ScanLine,
+  Sparkles,
   Trash2,
   X,
   Zap,
@@ -31,21 +30,10 @@ import {
   primeiraDoDia,
   somarDias,
 } from "../features/medicamentos/agenda";
-import {
-  CORES,
-  MOTIVOS,
-  coresDe,
-  formatarDose,
-  iconeDaForma,
-  lerDose,
-  numeroDose,
-  unidadeDe,
-} from "../features/medicamentos/visual";
+import { formatarDose, lerDose, numeroDose, unidadeDe } from "../features/medicamentos/visual";
 import { dataBr } from "../features/ia/formatar";
 import {
-  DIAS_SEMANA,
   FORMAS_REMEDIO,
-  type CorRemedio,
   type FormaRemedio,
   type MedicamentoEntrada,
   type UsoRemedio,
@@ -62,11 +50,10 @@ const FREQUENCIAS: { id: Frequencia; titulo: string; sub: string }[] = [
   { id: "personalizado", titulo: "Escolher", sub: "horários livres" },
 ];
 
-/** Por quanto tempo: contínuo, N dias ou até uma data. */
-type Duracao = "continuo" | number | "data";
-const DURACOES: Duracao[] = ["continuo", 3, 5, 7, 10, 14, 30, "data"];
-const rotuloDuracao = (d: Duracao) =>
-  d === "continuo" ? "Uso contínuo" : d === "data" ? "Até uma data" : `${d} dias`;
+/** Por quanto tempo: contínuo ou N dias a partir do início. */
+type Duracao = "continuo" | number;
+const DURACOES: Duracao[] = ["continuo", 5, 7, 10, 14, 30];
+const rotuloDuracao = (d: Duracao) => (d === "continuo" ? "Contínuo" : `${d} dias`);
 
 const diasEntre = (a: string, b: string) => {
   const [y1, m1, d1] = a.split("-").map(Number);
@@ -82,6 +69,7 @@ const horaAgora = () => {
 const vazio = (uso: UsoRemedio): MedicamentoEntrada => ({
   nome: "",
   principio_ativo: "",
+  indicacao: "",
   concentracao: "",
   forma: "COMPRIMIDO",
   dose: "",
@@ -98,13 +86,23 @@ const vazio = (uso: UsoRemedio): MedicamentoEntrada => ({
 
 const caixaCampo =
   "w-full rounded-2xl bg-gray-100 border-2 border-transparent px-4 py-3 text-brand-navy font-medium focus:outline-none focus:border-brand-blue";
+const rotulo = "text-xs font-bold text-gray-500";
 const tituloSecao = "text-xs font-black text-brand-navy/60 uppercase tracking-widest";
 const cartao = "bg-white rounded-[28px] p-5 shadow-sm border border-gray-100 space-y-4";
 const chip = (ativo: boolean) =>
   `rounded-2xl px-3 py-2.5 text-sm font-bold transition-all active:scale-95 ${
     ativo ? "bg-brand-navy text-white shadow" : "bg-gray-100 text-brand-navy"
   }`;
+const botaoFoto =
+  "flex-1 flex items-center justify-center gap-2 rounded-2xl py-3 px-2 text-sm font-black active:scale-95 transition-transform";
 
+/**
+ * Registro de remédio pela foto da caixa, em uma tela simples:
+ * - Dose única: a pessoa diz quando tomou; remédio e dose são gravados juntos e não
+ *   viram uma lista para reaproveitar (na próxima vez, registra de novo pela caixa).
+ * - Tratamento: a pessoa escolhe os horários e a duração; aparece na agenda.
+ * A IA só lê a caixa (nome, princípio ativo...). Dose e horários são sempre da pessoa.
+ */
 export const MedicamentoFormPage = () => {
   const navigate = useNavigate();
   const { id } = useParams();
@@ -112,16 +110,13 @@ export const MedicamentoFormPage = () => {
   const medId = id && id !== "novo" ? Number(id) : null;
   const hoje = isoDe(new Date());
 
-  const tipoInicial = busca.get("tipo");
   const voltarPara = ["/", "/medicamentos"].includes(busca.get("voltar") ?? "")
     ? (busca.get("voltar") as string)
     : "/medicamentos";
   const diaDaUrl = busca.get("data");
 
-  // Remédio novo sem tipo definido: primeiro a pessoa escolhe como vai usar.
-  const [escolhendoUso, setEscolhendoUso] = useState(!medId && !tipoInicial);
   const [form, setForm] = useState<MedicamentoEntrada>(() =>
-    vazio(tipoInicial === "dose" ? "quando_precisar" : "agendado")
+    vazio(medId || busca.get("tipo") === "tratamento" ? "agendado" : "dose_unica")
   );
   const [carregando, setCarregando] = useState(Boolean(medId));
   const [salvando, setSalvando] = useState(false);
@@ -134,34 +129,33 @@ export const MedicamentoFormPage = () => {
   const [doseLivre, setDoseLivre] = useState(false);
   const [doseMexida, setDoseMexida] = useState(false);
 
-  // Horários e duração (tratamento).
+  // Tratamento: horários e duração.
   const [freq, setFreq] = useState<Frequencia>(1);
   const [primeiroHorario, setPrimeiroHorario] = useState("08:00");
-  const [diasEspecificos, setDiasEspecificos] = useState(false);
   const [duracao, setDuracao] = useState<Duracao>("continuo");
+  const [duracoes, setDuracoes] = useState<Duracao[]>(DURACOES);
 
-  // Dose agora (remédio novo "quando precisar").
-  const [registrarAgora, setRegistrarAgora] = useState(true);
-  const diaDoseInicial = diaDaUrl && diaDaUrl <= hoje ? diaDaUrl : hoje;
-  const [diaDose] = useState(diaDoseInicial);
-  const [doseAgora, setDoseAgora] = useState(diaDoseInicial === hoje);
-  const [horaDose, setHoraDose] = useState(diaDoseInicial === hoje ? horaAgora() : "12:00");
-  const [motivo, setMotivo] = useState("");
+  // Dose única: quando tomou.
+  const diaDose = diaDaUrl && /^\d{4}-\d{2}-\d{2}$/.test(diaDaUrl) && diaDaUrl <= hoje ? diaDaUrl : hoje;
+  const [doseAgora, setDoseAgora] = useState(diaDose === hoje);
+  const [horaDose, setHoraDose] = useState(diaDose === hoje ? horaAgora() : "12:00");
 
-  // Foto
+  // Foto da caixa: lida pela IA; guardada só no tratamento.
   const [temFotoSalva, setTemFotoSalva] = useState(false);
   const [removerFotoSalva, setRemoverFotoSalva] = useState(false);
   const [arquivoFoto, setArquivoFoto] = useState<File | null>(null);
   const [fotoNova, setFotoNova] = useState<Blob | null>(null);
   const [previewNova, setPreviewNova] = useState<string | null>(null);
   const urlFotoSalva = useFotoMedicamento(medId, temFotoSalva && !removerFotoSalva);
-  const inputFoto = useRef<HTMLInputElement>(null);
+  const inputCamera = useRef<HTMLInputElement>(null);
+  const inputGaleria = useRef<HTMLInputElement>(null);
 
   // IA
   const [iaDisponivel, setIaDisponivel] = useState(false);
   const [iaConsentido, setIaConsentido] = useState(false);
   const [mostrarConsentimento, setMostrarConsentimento] = useState(false);
   const [lendo, setLendo] = useState(false);
+  const [lidoPelaIa, setLidoPelaIa] = useState(false);
 
   useEffect(() => {
     iaService
@@ -178,9 +172,15 @@ export const MedicamentoFormPage = () => {
     medicamentosService
       .buscar(medId)
       .then((m) => {
+        if (m.uso !== "agendado") {
+          toast.info("Uma dose única não é editada. Se precisar, desfaça a dose na agenda.");
+          navigate("/medicamentos");
+          return;
+        }
         setForm({
           nome: m.nome,
           principio_ativo: m.principio_ativo ?? "",
+          indicacao: m.indicacao ?? "",
           concentracao: m.concentracao ?? "",
           forma: m.forma ?? "",
           dose: m.dose,
@@ -195,7 +195,6 @@ export const MedicamentoFormPage = () => {
           cor: m.cor,
         });
         setTemFotoSalva(m.tem_foto);
-        setDiasEspecificos(m.dias_semana.length > 0);
         setDoseMexida(true);
         const q = lerDose(m.dose, m.forma);
         if (q !== null) setQtd(q);
@@ -206,10 +205,13 @@ export const MedicamentoFormPage = () => {
           const n = passo ? 24 / passo : 0;
           setFreq(([1, 2, 3, 4, 6] as number[]).includes(n) ? (n as Frequencia) : "personalizado");
         }
-        if (!m.data_fim) setDuracao("continuo");
-        else {
+        if (m.data_fim) {
           const dias = diasEntre(m.data_inicio, m.data_fim) + 1;
-          setDuracao(DURACOES.includes(dias) ? dias : "data");
+          setDuracao(dias);
+          if (!DURACOES.includes(dias)) {
+            const emDias = [...(DURACOES.filter((d) => d !== "continuo") as number[]), dias];
+            setDuracoes(["continuo", ...emDias.sort((x, y) => x - y)]);
+          }
         }
       })
       .catch((e) => {
@@ -230,20 +232,14 @@ export const MedicamentoFormPage = () => {
     setErros((e) => ({ ...e, [k]: "" }));
   };
 
-  const agendado = form.uso === "agendado";
+  const tratamento = form.uso === "agendado";
   const unidade = unidadeDe(form.forma);
   const doseFinal = doseLivre ? form.dose.trim() : formatarDose(qtd, form.forma);
   const horariosFinais =
     freq === "personalizado"
       ? [...new Set(form.horarios)].sort()
       : horariosPorIntervalo(primeiroHorario, 24 / freq);
-  const dataFimFinal =
-    duracao === "continuo"
-      ? null
-      : duracao === "data"
-        ? form.data_fim
-        : somarDias(form.data_inicio, duracao - 1);
-  const cores = coresDe(form.cor);
+  const dataFimFinal = duracao === "continuo" ? null : somarDias(form.data_inicio, duracao - 1);
 
   const escolherForma = (forma: FormaRemedio | "") => {
     campo("forma", forma);
@@ -259,68 +255,40 @@ export const MedicamentoFormPage = () => {
     });
   };
 
-  // ── Foto ───────────────────────────────────────────────────────────────────
-  const escolherFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const arquivo = e.target.files?.[0];
-    e.target.value = "";
-    if (!arquivo) return;
-    try {
-      const blob = await prepararFoto(arquivo, 800, false);
-      setArquivoFoto(arquivo);
-      setFotoNova(blob);
-      setPreviewNova(URL.createObjectURL(blob));
-      setRemoverFotoSalva(false);
-    } catch (erro) {
-      toast.error((erro as Error).message);
-    }
-  };
-
-  const tirarFoto = () => {
-    setArquivoFoto(null);
-    setFotoNova(null);
-    setPreviewNova(null);
-    if (temFotoSalva) setRemoverFotoSalva(true);
-  };
-
-  const fotoExibida = previewNova ?? (removerFotoSalva ? null : urlFotoSalva);
-
   // ── Leitura da caixa com IA ────────────────────────────────────────────────
-  const lerCaixa = async (acabouDeConsentir = false) => {
-    if (!arquivoFoto) {
-      toast.info("Primeiro tire uma foto da frente da caixa.");
-      inputFoto.current?.click();
-      return;
-    }
+  const lerCaixa = async (arquivo: File | null, acabouDeConsentir = false) => {
+    if (!arquivo) return;
     if (!iaConsentido && !acabouDeConsentir) {
       setMostrarConsentimento(true);
       return;
     }
     setLendo(true);
     try {
-      const foto = await prepararFoto(arquivoFoto, 1568, false);
+      const foto = await prepararFoto(arquivo, 1568, false);
       const lido = await medicamentosService.lerCaixa(foto);
+      if (!lido.nome) {
+        toast.info("Não consegui ler o nome na caixa. Tente outra foto, com boa luz, ou digite.");
+        return;
+      }
       setForm((f) => ({
         ...f,
-        nome: lido.nome || f.nome,
+        nome: lido.nome,
         principio_ativo: lido.principio_ativo || f.principio_ativo,
         concentracao: lido.concentracao || f.concentracao,
         forma: (lido.forma as FormaRemedio | "") || f.forma,
         codigo_barras: lido.codigo_barras || f.codigo_barras,
-        observacoes:
-          lido.quantidade && !f.observacoes.includes(lido.quantidade)
-            ? [f.observacoes, `Embalagem: ${lido.quantidade}`].filter(Boolean).join("\n")
-            : f.observacoes,
+        indicacao: lido.para_que_serve || "",
       }));
       if (lido.forma && !doseMexida) setQtd(unidadeDe(lido.forma).inicial);
       setErros({});
-      toast.success("Pronto! Confira os dados lidos e preencha a dose conforme a receita.");
+      setLidoPelaIa(true);
     } catch (e) {
       const resp = (e as { response?: { status?: number; data?: { codigo?: string } } }).response;
       if (resp?.status === 403 && resp.data?.codigo === "consentimento_necessario") {
         setIaConsentido(false);
         setMostrarConsentimento(true);
       } else {
-        toast.error(getErrorMessage(e, "Não consegui ler a caixa agora. Preencha à mão."));
+        toast.error(getErrorMessage(e, "Não consegui ler a caixa agora. Digite o nome do remédio."));
       }
     } finally {
       setLendo(false);
@@ -332,13 +300,42 @@ export const MedicamentoFormPage = () => {
       await iaService.consentimento(true);
       setIaConsentido(true);
       setMostrarConsentimento(false);
-      void lerCaixa(true);
+      void lerCaixa(arquivoFoto, true);
     } catch (e) {
       toast.error(getErrorMessage(e, "Não foi possível salvar sua escolha."));
     }
   };
 
-  // ── Horários e dias ────────────────────────────────────────────────────────
+  // ── Foto ───────────────────────────────────────────────────────────────────
+  const escolherFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const arquivo = e.target.files?.[0];
+    e.target.value = "";
+    if (!arquivo) return;
+    try {
+      const blob = await prepararFoto(arquivo, 800, false);
+      setArquivoFoto(arquivo);
+      setFotoNova(blob);
+      setPreviewNova(URL.createObjectURL(blob));
+      setRemoverFotoSalva(false);
+      setLidoPelaIa(false);
+    } catch (erro) {
+      toast.error((erro as Error).message);
+      return;
+    }
+    if (iaDisponivel) void lerCaixa(arquivo);
+  };
+
+  const removerFoto = () => {
+    setArquivoFoto(null);
+    setFotoNova(null);
+    setPreviewNova(null);
+    setLidoPelaIa(false);
+    if (temFotoSalva) setRemoverFotoSalva(true);
+  };
+
+  const fotoExibida = previewNova ?? (removerFotoSalva ? null : urlFotoSalva);
+
+  // ── Horários ───────────────────────────────────────────────────────────────
   const escolherFreq = (f: Frequencia) => {
     if (f === "personalizado" && freq !== "personalizado") campo("horarios", horariosFinais);
     if (f !== "personalizado" && freq === "personalizado" && form.horarios[0])
@@ -351,25 +348,21 @@ export const MedicamentoFormPage = () => {
       "horarios",
       form.horarios.map((h, j) => (j === i ? v : h))
     );
-  const alternarDia = (d: number) => {
-    const lista = form.dias_semana.includes(d)
-      ? form.dias_semana.filter((x) => x !== d)
-      : [...form.dias_semana, d].sort();
-    campo("dias_semana", lista.length === 7 ? [] : lista);
-  };
 
   // ── Salvar / excluir ───────────────────────────────────────────────────────
+  const horaDaDose = diaDose === hoje && doseAgora ? horaAgora() : horaDose;
+
   const validar = () => {
     const e: Record<string, string> = {};
-    if (!form.nome.trim()) e.nome = "Informe o nome do remédio.";
+    if (!form.nome.trim()) e.nome = "Tire uma foto da caixa ou digite o nome do remédio.";
     if (!doseFinal) e.dose = "Informe a dose.";
-    if (agendado) {
+    if (tratamento) {
       if (!horariosFinais.length || horariosFinais.some((h) => !/^\d{2}:\d{2}$/.test(h)))
         e.horarios = "Informe pelo menos um horário válido.";
-      if (diasEspecificos && !form.dias_semana.length) e.dias_semana = "Escolha pelo menos um dia.";
-      if (duracao === "data" && !form.data_fim) e.data_fim = "Escolha a data de término.";
-      if (dataFimFinal && dataFimFinal < form.data_inicio)
-        e.data_fim = "O término não pode ser antes do início.";
+    } else if (!/^\d{2}:\d{2}$/.test(horaDaDose)) {
+      e.hora = "Informe o horário em que você tomou.";
+    } else if (diaDose === hoje && horaDaDose > horaAgora()) {
+      e.hora = "Esse horário ainda não chegou.";
     }
     setErros(e);
     return Object.keys(e).length === 0;
@@ -381,37 +374,36 @@ export const MedicamentoFormPage = () => {
       return;
     }
     setSalvando(true);
-    const dados: MedicamentoEntrada = {
-      ...form,
-      dose: doseFinal,
-      horarios: agendado ? horariosFinais : [],
-      dias_semana: agendado && diasEspecificos ? form.dias_semana : [],
-      data_fim: agendado ? dataFimFinal : null,
-    };
+    const dados: MedicamentoEntrada = tratamento
+      ? { ...form, dose: doseFinal, horarios: horariosFinais, data_fim: dataFimFinal }
+      : {
+          ...form,
+          dose: doseFinal,
+          horarios: [],
+          dias_semana: [],
+          data_inicio: diaDose,
+          data_fim: null,
+          quando_tomou: { data: diaDose, horario: horaDaDose },
+        };
     try {
       const salvo = medId
         ? await medicamentosService.atualizar(medId, dados)
         : await medicamentosService.criar(dados);
-      try {
-        if (fotoNova) await medicamentosService.salvarFoto(salvo.id, fotoNova);
-        else if (removerFotoSalva && temFotoSalva) await medicamentosService.removerFoto(salvo.id);
-      } catch (e) {
-        toast.warn(getErrorMessage(e, "O remédio foi salvo, mas a foto não. Tente de novo."));
-      }
-      if (!medId && !agendado && registrarAgora) {
-        const hora = diaDose === hoje && doseAgora ? horaAgora() : horaDose;
+      if (tratamento) {
+        // A foto fica guardada só no tratamento, para reconhecer a caixa na agenda.
         try {
-          await medicamentosService.marcar(salvo.id, diaDose, hora, "tomado", motivo.trim() || undefined);
-          toast.success(`Dose registrada às ${hora}.`);
+          if (fotoNova) await medicamentosService.salvarFoto(salvo.id, fotoNova);
+          else if (removerFotoSalva && temFotoSalva) await medicamentosService.removerFoto(salvo.id);
         } catch (e) {
-          toast.warn(getErrorMessage(e, "O remédio foi salvo, mas a dose não. Registre de novo."));
+          toast.warn(getErrorMessage(e, "O tratamento foi salvo, mas a foto não. Tente de novo."));
         }
+        toast.success(medId ? "Tratamento atualizado!" : "Tratamento salvo! Os horários estão na agenda.");
       } else {
-        toast.success(medId ? "Remédio atualizado!" : "Remédio cadastrado!");
+        toast.success(`Dose registrada às ${horaDaDose}.`);
       }
       navigate(voltarPara);
     } catch (e) {
-      toast.error(getErrorMessage(e, "Não foi possível salvar o remédio."));
+      toast.error(getErrorMessage(e, "Não foi possível salvar."));
     } finally {
       setSalvando(false);
     }
@@ -422,88 +414,30 @@ export const MedicamentoFormPage = () => {
     setExcluindo(true);
     try {
       await medicamentosService.excluir(medId);
-      toast.success("Remédio excluído.");
+      toast.success("Tratamento excluído.");
       navigate("/medicamentos");
     } catch (e) {
-      toast.error(getErrorMessage(e, "Não foi possível excluir o remédio."));
+      toast.error(getErrorMessage(e, "Não foi possível excluir."));
       setExcluindo(false);
     }
   };
 
-  const escolherUso = (uso: UsoRemedio) => {
-    campo("uso", uso);
-    setEscolhendoUso(false);
-  };
-
-  // ── Telas ──────────────────────────────────────────────────────────────────
-  const cabecalho = (
-    <div className='bg-brand-blue pt-12 pb-10 px-6 rounded-b-[40px] shadow-sm'>
-      <div className='flex items-center relative w-full h-10 max-w-md mx-auto'>
-        <button
-          onClick={() => navigate(voltarPara)}
-          aria-label='Voltar'
-          className='absolute left-0 w-10 h-10 bg-white/20 flex items-center justify-center rounded-full text-brand-navy active:scale-95 transition-transform'
-        >
-          <ChevronLeft size={24} strokeWidth={2.5} />
-        </button>
-        <h1 className='flex-1 px-12 text-center text-base leading-tight font-black text-brand-navy tracking-widest uppercase'>
-          {medId ? "Editar remédio" : "Novo remédio"}
-        </h1>
-      </div>
-    </div>
-  );
-
-  if (escolhendoUso) {
-    const opcoes = [
-      {
-        uso: "quando_precisar" as UsoRemedio,
-        Icone: Zap,
-        cor: CORES.laranja,
-        titulo: "Só uma dose ou quando precisar",
-        texto: "Para dor de cabeça, febre, cólica... Você registra cada vez que tomar.",
-      },
-      {
-        uso: "agendado" as UsoRemedio,
-        Icone: CalendarClock,
-        cor: { forte: "#1A8A9A", clara: "#DDF2F5" },
-        titulo: "Tratamento com horários",
-        texto: "Uso contínuo ou por alguns dias. As doses aparecem na sua agenda.",
-      },
-    ];
-    return (
-      <div className='flex flex-col min-h-screen bg-gray-50'>
-        {cabecalho}
-        <div className='px-5 py-8 space-y-5 max-w-md w-full mx-auto animate-fade-in'>
-          <h2 className='text-2xl font-black text-brand-navy text-center leading-tight'>
-            Como você vai usar este remédio?
-          </h2>
-          {opcoes.map(({ uso, Icone, cor, titulo, texto }) => (
-            <button
-              key={uso}
-              onClick={() => escolherUso(uso)}
-              className='w-full flex items-center gap-4 bg-white rounded-[28px] p-5 shadow-sm border-2 border-transparent hover:border-brand-blue/40 active:scale-[0.99] transition-all text-left'
-            >
-              <div
-                className='w-16 h-16 rounded-3xl flex items-center justify-center shrink-0'
-                style={{ backgroundColor: cor.clara, color: cor.forte }}
-              >
-                <Icone size={32} strokeWidth={2.2} />
-              </div>
-              <div className='flex-1'>
-                <p className='font-black text-brand-navy text-lg leading-tight'>{titulo}</p>
-                <p className='text-sm text-gray-500 font-medium mt-1'>{texto}</p>
-              </div>
-              <ChevronRight className='text-gray-300 shrink-0' />
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className='flex flex-col min-h-screen bg-gray-50'>
-      {cabecalho}
+      <div className='bg-brand-blue pt-12 pb-10 px-6 rounded-b-[40px] shadow-sm'>
+        <div className='flex items-center relative w-full h-10 max-w-md mx-auto'>
+          <button
+            onClick={() => navigate(voltarPara)}
+            aria-label='Voltar'
+            className='absolute left-0 w-10 h-10 bg-white/20 flex items-center justify-center rounded-full text-brand-navy active:scale-95 transition-transform'
+          >
+            <ChevronLeft size={24} strokeWidth={2.5} />
+          </button>
+          <h1 className='flex-1 px-12 text-center text-base leading-tight font-black text-brand-navy tracking-widest uppercase'>
+            {medId ? "Editar tratamento" : "Registrar remédio"}
+          </h1>
+        </div>
+      </div>
 
       {carregando ? (
         <div className='flex justify-center py-16 text-brand-blue'>
@@ -511,137 +445,184 @@ export const MedicamentoFormPage = () => {
         </div>
       ) : (
         <div className='px-5 py-6 space-y-4 max-w-md w-full mx-auto animate-fade-in'>
-          {/* Tipo de uso */}
-          <div className='grid grid-cols-2 gap-2 bg-white rounded-3xl p-1.5 shadow-sm border border-gray-100'>
-            {(
-              [
-                ["quando_precisar", Zap, "Quando precisar"],
-                ["agendado", CalendarClock, "Tratamento"],
-              ] as const
-            ).map(([uso, Icone, rotulo]) => (
-              <button
-                key={uso}
-                onClick={() => campo("uso", uso)}
-                aria-pressed={form.uso === uso}
-                className={`flex items-center justify-center gap-2 rounded-[20px] py-3 text-sm font-black transition-all ${
-                  form.uso === uso ? "bg-brand-navy text-white shadow" : "text-brand-navy/60"
-                }`}
-              >
-                <Icone size={18} /> {rotulo}
-              </button>
-            ))}
-          </div>
+          {/* Dose única ou tratamento */}
+          {!medId && (
+            <div className='grid grid-cols-2 gap-2 bg-white rounded-3xl p-1.5 shadow-sm border border-gray-100'>
+              {(
+                [
+                  ["dose_unica", Zap, "Dose única"],
+                  ["agendado", CalendarClock, "Tratamento"],
+                ] as const
+              ).map(([uso, Icone, texto]) => (
+                <button
+                  key={uso}
+                  onClick={() => campo("uso", uso)}
+                  aria-pressed={form.uso === uso}
+                  className={`flex items-center justify-center gap-2 rounded-[20px] py-3 text-sm font-black transition-all ${
+                    form.uso === uso ? "bg-brand-navy text-white shadow" : "text-brand-navy/60"
+                  }`}
+                >
+                  <Icone size={18} /> {texto}
+                </button>
+              ))}
+            </div>
+          )}
 
-          {/* Remédio: foto + nome */}
+          {/* Foto da caixa */}
           <section className={cartao}>
-            <div className='flex items-center gap-4'>
-              <button
-                type='button'
-                onClick={() => inputFoto.current?.click()}
-                aria-label={fotoExibida ? "Trocar foto" : "Tirar foto da caixa"}
-                className='relative w-24 h-24 shrink-0 rounded-3xl overflow-hidden flex items-center justify-center active:scale-95 transition-transform'
-                style={{ backgroundColor: cores.clara, color: cores.forte }}
-              >
-                {fotoExibida ? (
-                  <img src={fotoExibida} alt='Foto do remédio' className='w-full h-full object-cover' />
-                ) : (
-                  <div className='flex flex-col items-center gap-1'>
-                    <Camera size={30} />
-                    <span className='text-[10px] font-black uppercase tracking-wider'>Foto</span>
+            {fotoExibida ? (
+              <div className='relative'>
+                <img
+                  src={fotoExibida}
+                  alt='Foto da caixa do remédio'
+                  className='w-full h-44 object-contain rounded-2xl bg-gray-100'
+                />
+                <button
+                  type='button'
+                  onClick={removerFoto}
+                  aria-label='Remover foto'
+                  className='absolute top-2 right-2 w-9 h-9 rounded-full bg-white/90 text-gray-600 flex items-center justify-center shadow active:scale-95'
+                >
+                  <X size={18} />
+                </button>
+                {lendo && (
+                  <div className='absolute inset-0 rounded-2xl bg-brand-navy/60 flex flex-col items-center justify-center gap-2 text-white'>
+                    <Loader2 className='animate-spin' size={28} />
+                    <span className='text-sm font-black'>Lendo a caixa...</span>
                   </div>
                 )}
+              </div>
+            ) : (
+              <div className='text-center space-y-1 pt-1'>
+                <div className='w-14 h-14 mx-auto rounded-2xl bg-brand-blue/15 text-brand-blue-dark flex items-center justify-center'>
+                  <Camera size={28} />
+                </div>
+                <p className='font-black text-brand-navy'>Foto da caixa do remédio</p>
+                <p className='text-xs text-gray-500 font-medium'>
+                  {iaDisponivel
+                    ? "A IA lê o nome e o princípio ativo para você."
+                    : "Ajuda a reconhecer o remédio depois."}
+                </p>
+              </div>
+            )}
+
+            <div className='flex gap-2'>
+              <button
+                type='button'
+                onClick={() => inputCamera.current?.click()}
+                disabled={lendo}
+                className={`${botaoFoto} bg-brand-navy text-white disabled:opacity-60`}
+              >
+                <Camera size={18} /> {fotoExibida ? "Nova foto" : "Tirar foto"}
               </button>
-              <div className='flex-1 min-w-0 space-y-2'>
-                <input
-                  value={form.nome}
-                  maxLength={120}
-                  onChange={(e) => campo("nome", e.target.value)}
-                  placeholder='Nome do remédio'
-                  aria-label='Nome do remédio'
-                  className={`${caixaCampo} text-lg font-black ${erros.nome ? "border-brand-danger" : ""}`}
-                />
+              <button
+                type='button'
+                onClick={() => inputGaleria.current?.click()}
+                disabled={lendo}
+                className={`${botaoFoto} bg-gray-100 text-brand-navy disabled:opacity-60`}
+              >
+                <ImageUp size={18} /> Galeria
+              </button>
+            </div>
+            {/* capture abre direto a câmera no celular; sem capture, a galeria ou os arquivos. */}
+            <input
+              ref={inputCamera}
+              type='file'
+              accept='image/*'
+              capture='environment'
+              className='hidden'
+              aria-label='Tirar foto da caixa'
+              onChange={escolherFoto}
+            />
+            <input
+              ref={inputGaleria}
+              type='file'
+              accept='image/*'
+              className='hidden'
+              aria-label='Escolher foto da galeria ou dos arquivos'
+              onChange={escolherFoto}
+            />
+
+            {lidoPelaIa && (
+              <p className='flex items-center gap-1.5 text-xs font-bold text-brand-teal'>
+                <Sparkles size={14} /> Lido pela IA. Confira os dados abaixo.
+              </p>
+            )}
+            {iaDisponivel && arquivoFoto && !lendo && !lidoPelaIa && (
+              <button
+                type='button'
+                onClick={() => lerCaixa(arquivoFoto)}
+                className='w-full text-xs font-black uppercase tracking-wider text-brand-blue-dark'
+              >
+                Ler a caixa com IA
+              </button>
+            )}
+          </section>
+
+          {/* Dados do remédio */}
+          <section className={cartao}>
+            <label className='flex flex-col gap-1'>
+              <span className={rotulo}>Nome do remédio</span>
+              <input
+                value={form.nome}
+                maxLength={120}
+                onChange={(e) => campo("nome", e.target.value)}
+                placeholder='Ex.: Dipirona'
+                className={`${caixaCampo} font-black ${erros.nome ? "border-brand-danger" : ""}`}
+              />
+            </label>
+            {erros.nome && <p className='text-xs text-brand-danger -mt-2'>{erros.nome}</p>}
+            <label className='flex flex-col gap-1'>
+              <span className={rotulo}>Princípio ativo</span>
+              <input
+                value={form.principio_ativo}
+                maxLength={120}
+                onChange={(e) => campo("principio_ativo", e.target.value)}
+                placeholder='Ex.: dipirona monoidratada'
+                className={caixaCampo}
+              />
+            </label>
+            <div className='grid grid-cols-2 gap-3'>
+              <label className='flex flex-col gap-1 min-w-0'>
+                <span className={rotulo}>Concentração</span>
                 <input
                   value={form.concentracao}
                   maxLength={60}
                   onChange={(e) => campo("concentracao", e.target.value)}
-                  placeholder='Concentração (ex.: 500 mg)'
-                  aria-label='Concentração'
-                  className={`${caixaCampo} text-sm py-2`}
+                  placeholder='Ex.: 500 mg'
+                  className={caixaCampo}
                 />
-              </div>
-              <input
-                ref={inputFoto}
-                type='file'
-                accept='image/*'
-                capture='environment'
-                className='hidden'
-                onChange={escolherFoto}
-              />
-            </div>
-            {erros.nome && <p className='text-xs text-brand-danger -mt-2'>{erros.nome}</p>}
-            {fotoExibida && (
-              <button
-                type='button'
-                onClick={tirarFoto}
-                className='text-xs font-black text-gray-400 uppercase tracking-wider'
-              >
-                Remover foto
-              </button>
-            )}
-
-            {iaDisponivel && (
-              <div className='space-y-2'>
-                <button
-                  type='button'
-                  onClick={() => lerCaixa()}
-                  disabled={lendo}
-                  className='w-full flex items-center justify-center gap-2 rounded-2xl bg-brand-navy py-3 text-sm font-black text-brand-blue uppercase tracking-wider active:scale-95 disabled:opacity-70'
+              </label>
+              <label className='flex flex-col gap-1 min-w-0'>
+                <span className={rotulo}>Tipo</span>
+                <select
+                  value={form.forma}
+                  onChange={(e) => escolherForma(e.target.value as FormaRemedio | "")}
+                  className={`${caixaCampo} appearance-none`}
                 >
-                  {lendo ? <Loader2 size={18} className='animate-spin' /> : <ScanLine size={18} />}
-                  {lendo ? "Lendo a caixa..." : "Ler caixa com IA"}
-                </button>
-                <p className='text-xs text-gray-500 text-center'>
-                  A IA lê o que está impresso na caixa. Ela não sugere dose nem horário. Evite
-                  fotografar a receita ou papéis com seu nome.
-                </p>
+                  {FORMAS_REMEDIO.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {form.indicacao && (
+              <div className='flex items-start gap-2 text-xs text-brand-navy bg-brand-blue/10 rounded-2xl p-3'>
+                <Info size={16} className='shrink-0 mt-0.5' />
+                <span>
+                  <b>Para que serve:</b> {form.indicacao}. Informação geral, não substitui a
+                  orientação do seu médico ou farmacêutico.
+                </span>
               </div>
             )}
-          </section>
-
-          {/* Forma */}
-          <section className={cartao}>
-            <h2 className={tituloSecao}>Tipo de remédio</h2>
-            <div className='grid grid-cols-4 gap-2'>
-              {FORMAS_REMEDIO.map((f) => {
-                const Icone = iconeDaForma(f.id);
-                const ativo = form.forma === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type='button'
-                    onClick={() => escolherForma(f.id)}
-                    aria-pressed={ativo}
-                    className={`flex flex-col items-center gap-1 rounded-2xl py-2.5 px-1 border-2 transition-all active:scale-95 ${
-                      ativo ? "shadow-sm" : "border-transparent bg-gray-50"
-                    }`}
-                    style={ativo ? { borderColor: cores.forte, backgroundColor: cores.clara } : undefined}
-                  >
-                    <Icone size={24} style={{ color: ativo ? cores.forte : "#6B7280" }} />
-                    <span
-                      className={`text-[11px] leading-tight font-bold ${ativo ? "text-brand-navy" : "text-gray-500"}`}
-                    >
-                      {f.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
           </section>
 
           {/* Dose */}
           <section className={cartao}>
             <div className='flex items-center justify-between'>
-              <h2 className={tituloSecao}>Dose</h2>
+              <h2 className={tituloSecao}>{tratamento ? "Quanto por vez?" : "Quanto você tomou?"}</h2>
               <button
                 type='button'
                 onClick={() => {
@@ -651,7 +632,7 @@ export const MedicamentoFormPage = () => {
                 }}
                 className='text-xs font-black text-brand-blue-dark uppercase tracking-wider'
               >
-                {doseLivre ? "Usar contador" : "Escrever de outro jeito"}
+                {doseLivre ? "Usar contador" : "Escrever"}
               </button>
             </div>
             {doseLivre ? (
@@ -669,40 +650,32 @@ export const MedicamentoFormPage = () => {
                   type='button'
                   onClick={() => mudarQtd(-1)}
                   aria-label='Diminuir dose'
-                  className='w-14 h-14 rounded-2xl bg-gray-100 text-brand-navy flex items-center justify-center active:scale-90'
+                  className='w-12 h-12 rounded-2xl bg-gray-100 text-brand-navy flex items-center justify-center active:scale-90'
                 >
-                  <Minus size={26} strokeWidth={3} />
+                  <Minus size={22} strokeWidth={3} />
                 </button>
-                <div className='text-center'>
-                  <p className='text-4xl font-black text-brand-navy leading-none'>{numeroDose(qtd)}</p>
-                  <p className='text-sm font-bold text-gray-500 mt-1'>{qtd > 1 ? unidade.varios : unidade.um}</p>
-                </div>
+                <p className='text-center text-brand-navy'>
+                  <span className='text-3xl font-black'>{numeroDose(qtd)}</span>{" "}
+                  <span className='text-sm font-bold text-gray-500'>{qtd > 1 ? unidade.varios : unidade.um}</span>
+                </p>
                 <button
                   type='button'
                   onClick={() => mudarQtd(1)}
                   aria-label='Aumentar dose'
-                  className='w-14 h-14 rounded-2xl text-white flex items-center justify-center active:scale-90'
-                  style={{ backgroundColor: cores.forte }}
+                  className='w-12 h-12 rounded-2xl bg-brand-teal text-white flex items-center justify-center active:scale-90'
                 >
-                  <Plus size={26} strokeWidth={3} />
+                  <Plus size={22} strokeWidth={3} />
                 </button>
               </div>
             )}
             {erros.dose && <p className='text-xs text-brand-danger'>{erros.dose}</p>}
-            <div className='flex items-start gap-2 text-xs text-brand-navy bg-brand-blue/10 rounded-2xl p-3'>
-              <Info size={16} className='shrink-0 mt-0.5' />
-              <span>
-                Use a dose e os horários <b>da receita</b> ou da orientação do seu médico ou
-                farmacêutico.
-              </span>
-            </div>
           </section>
 
-          {agendado ? (
+          {tratamento ? (
             <>
               {/* Horários */}
               <section className={cartao}>
-                <h2 className={tituloSecao}>Quantas vezes por dia?</h2>
+                <h2 className={tituloSecao}>Horários</h2>
                 <div className='grid grid-cols-3 gap-2'>
                   {FREQUENCIAS.map((f) => (
                     <button
@@ -723,39 +696,37 @@ export const MedicamentoFormPage = () => {
                 </div>
 
                 {freq === "personalizado" ? (
-                  <div className='space-y-2'>
-                    <div className='flex flex-wrap gap-2'>
-                      {form.horarios.map((h, i) => (
-                        <div key={i} className='flex items-center gap-1 bg-gray-100 rounded-2xl pl-3 pr-1 py-1'>
-                          <input
-                            type='time'
-                            value={h}
-                            onChange={(e) => mudarHorario(i, e.target.value)}
-                            aria-label={`Horário ${i + 1}`}
-                            className='bg-transparent font-black text-brand-navy outline-none w-[6.5rem]'
-                          />
-                          {form.horarios.length > 1 && (
-                            <button
-                              type='button'
-                              onClick={() => campo("horarios", form.horarios.filter((_, j) => j !== i))}
-                              aria-label={`Remover horário ${i + 1}`}
-                              className='w-8 h-8 rounded-xl text-gray-500 flex items-center justify-center'
-                            >
-                              <X size={16} />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                      {form.horarios.length < 12 && (
-                        <button
-                          type='button'
-                          onClick={() => campo("horarios", [...form.horarios, "20:00"])}
-                          className='flex items-center gap-1 rounded-2xl border-2 border-dashed border-brand-blue/60 px-3 py-2 text-sm font-black text-brand-blue-dark'
-                        >
-                          <Plus size={16} /> Horário
-                        </button>
-                      )}
-                    </div>
+                  <div className='flex flex-wrap gap-2'>
+                    {form.horarios.map((h, i) => (
+                      <div key={i} className='flex items-center gap-1 bg-gray-100 rounded-2xl pl-3 pr-1 py-1'>
+                        <input
+                          type='time'
+                          value={h}
+                          onChange={(e) => mudarHorario(i, e.target.value)}
+                          aria-label={`Horário ${i + 1}`}
+                          className='bg-transparent font-black text-brand-navy outline-none w-[6.5rem]'
+                        />
+                        {form.horarios.length > 1 && (
+                          <button
+                            type='button'
+                            onClick={() => campo("horarios", form.horarios.filter((_, j) => j !== i))}
+                            aria-label={`Remover horário ${i + 1}`}
+                            className='w-8 h-8 rounded-xl text-gray-500 flex items-center justify-center'
+                          >
+                            <X size={16} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {form.horarios.length < 12 && (
+                      <button
+                        type='button'
+                        onClick={() => campo("horarios", [...form.horarios, "20:00"])}
+                        className='flex items-center gap-1 rounded-2xl border-2 border-dashed border-brand-blue/60 px-3 py-2 text-sm font-black text-brand-blue-dark'
+                      >
+                        <Plus size={16} /> Horário
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className='space-y-3'>
@@ -775,8 +746,7 @@ export const MedicamentoFormPage = () => {
                         {naOrdemDoDia(horariosFinais, primeiroHorario).map((h) => (
                           <span
                             key={h}
-                            className='rounded-full px-3 py-1 text-sm font-black'
-                            style={{ backgroundColor: cores.clara, color: cores.forte }}
+                            className='rounded-full px-3 py-1 text-sm font-black bg-brand-teal/10 text-brand-teal'
                           >
                             {h}
                           </span>
@@ -786,249 +756,81 @@ export const MedicamentoFormPage = () => {
                   </div>
                 )}
                 {erros.horarios && <p className='text-xs text-brand-danger'>{erros.horarios}</p>}
-
-                <div className='space-y-2 pt-1'>
-                  <h3 className={tituloSecao}>Em quais dias?</h3>
-                  <div className='grid grid-cols-2 gap-2'>
-                    {[false, true].map((esp) => (
-                      <button
-                        key={String(esp)}
-                        type='button'
-                        onClick={() => {
-                          setDiasEspecificos(esp);
-                          if (!esp) campo("dias_semana", []);
-                        }}
-                        className={chip(diasEspecificos === esp)}
-                      >
-                        {esp ? "Dias específicos" : "Todos os dias"}
-                      </button>
-                    ))}
-                  </div>
-                  {diasEspecificos && (
-                    <div className='flex justify-between gap-1'>
-                      {DIAS_SEMANA.map((nome, d) => {
-                        const ativo = form.dias_semana.includes(d);
-                        return (
-                          <button
-                            key={nome}
-                            type='button'
-                            onClick={() => alternarDia(d)}
-                            aria-pressed={ativo}
-                            className='w-11 h-11 rounded-full text-xs font-black transition-all'
-                            style={
-                              ativo
-                                ? { backgroundColor: cores.forte, color: "#fff" }
-                                : { backgroundColor: "#F3F4F6", color: "#6B7280" }
-                            }
-                          >
-                            {nome}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {erros.dias_semana && <p className='text-xs text-brand-danger'>{erros.dias_semana}</p>}
-                </div>
               </section>
 
               {/* Duração */}
               <section className={cartao}>
                 <h2 className={tituloSecao}>Por quanto tempo?</h2>
-                <div className='grid grid-cols-4 gap-2'>
-                  {DURACOES.map((d) => (
+                <div className='grid grid-cols-3 gap-2'>
+                  {duracoes.map((d) => (
                     <button
                       key={String(d)}
                       type='button'
-                      onClick={() => {
-                        setDuracao(d);
-                        setErros((e) => ({ ...e, data_fim: "" }));
-                      }}
+                      onClick={() => setDuracao(d)}
                       aria-pressed={duracao === d}
-                      className={`${chip(duracao === d)} px-1 text-xs ${
-                        d === "continuo" || d === "data" ? "col-span-2" : ""
-                      }`}
+                      className={chip(duracao === d)}
                     >
                       {rotuloDuracao(d)}
                     </button>
                   ))}
                 </div>
-                <div className='grid grid-cols-2 gap-3'>
-                  <label className='flex flex-col gap-1'>
-                    <span className='text-xs font-bold text-gray-500'>Começa em</span>
-                    <input
-                      type='date'
-                      value={form.data_inicio}
-                      onChange={(e) => campo("data_inicio", e.target.value || hoje)}
-                      className={caixaCampo}
-                    />
-                  </label>
-                  {duracao === "data" ? (
-                    <label className='flex flex-col gap-1'>
-                      <span className='text-xs font-bold text-gray-500'>Termina em</span>
-                      <input
-                        type='date'
-                        value={form.data_fim ?? ""}
-                        min={form.data_inicio}
-                        onChange={(e) => campo("data_fim", e.target.value || null)}
-                        className={`${caixaCampo} ${erros.data_fim ? "border-brand-danger" : ""}`}
-                      />
-                    </label>
-                  ) : (
-                    <div className='flex flex-col gap-1'>
-                      <span className='text-xs font-bold text-gray-500'>Termina em</span>
-                      <p className='rounded-2xl bg-gray-50 px-4 py-3 font-black text-brand-navy'>
-                        {dataFimFinal ? dataBr(dataFimFinal) : "Sem data"}
-                      </p>
-                    </div>
-                  )}
-                </div>
-                {erros.data_fim && <p className='text-xs text-brand-danger'>{erros.data_fim}</p>}
+                <p className='text-xs font-bold text-gray-500'>
+                  {dataFimFinal
+                    ? `De ${dataBr(form.data_inicio)} até ${dataBr(dataFimFinal)}.`
+                    : `A partir de ${dataBr(form.data_inicio)}, sem data para acabar.`}
+                </p>
               </section>
+
+              <div className='flex items-start gap-2 text-xs text-brand-navy bg-brand-blue/10 rounded-2xl p-3'>
+                <Info size={16} className='shrink-0 mt-0.5' />
+                <span>
+                  Use a dose e os horários <b>da receita</b> ou da orientação do seu médico ou
+                  farmacêutico.
+                </span>
+              </div>
             </>
-          ) : medId ? (
-            <section className={`${cartao} flex items-start gap-3`}>
-              <Zap size={20} className='shrink-0 text-brand-blue-dark mt-0.5' />
-              <p className='text-sm text-gray-600 font-medium -mt-0'>
-                Para registrar uma dose, use <b>Tomei um remédio</b> na agenda ou no calendário.
-              </p>
-            </section>
           ) : (
-            /* Dose agora (remédio novo "quando precisar") */
+            /* Dose única: quando tomou */
             <section className={cartao}>
-              <label className='flex items-center justify-between gap-3'>
-                <span className='font-black text-brand-navy'>Já tomei, registrar a dose</span>
-                <input
-                  type='checkbox'
-                  checked={registrarAgora}
-                  onChange={(e) => setRegistrarAgora(e.target.checked)}
-                  className='w-6 h-6 accent-brand-blue'
-                />
-              </label>
-              {registrarAgora && (
-                <div className='space-y-4 animate-fade-in'>
-                  <div className='flex flex-wrap items-center gap-2'>
-                    {diaDose === hoje ? (
-                      <>
-                        <button type='button' className={chip(doseAgora)} onClick={() => setDoseAgora(true)}>
-                          Agora
-                        </button>
-                        <button
-                          type='button'
-                          className={chip(!doseAgora)}
-                          onClick={() => {
-                            setDoseAgora(false);
-                            setHoraDose(horaAgora());
-                          }}
-                        >
-                          Outro horário
-                        </button>
-                      </>
-                    ) : (
-                      <span className='text-sm font-bold text-brand-navy'>Em {dataBr(diaDose)}, às</span>
-                    )}
-                    {(diaDose !== hoje || !doseAgora) && (
-                      <input
-                        type='time'
-                        value={horaDose}
-                        aria-label='Horário da dose'
-                        onChange={(e) => setHoraDose(e.target.value)}
-                        className='bg-gray-100 rounded-2xl px-3 py-2 font-black text-brand-navy outline-none border-2 border-transparent focus:border-brand-blue'
-                      />
-                    )}
-                  </div>
-                  <div className='space-y-2'>
-                    <p className={tituloSecao}>
-                      Para quê? <span className='normal-case'>(opcional)</span>
-                    </p>
-                    <div className='flex flex-wrap gap-2'>
-                      {MOTIVOS.map((m) => (
-                        <button
-                          key={m}
-                          type='button'
-                          className={`${chip(motivo === m)} rounded-full`}
-                          onClick={() => setMotivo(motivo === m ? "" : m)}
-                        >
-                          {m}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      value={MOTIVOS.includes(motivo) ? "" : motivo}
-                      maxLength={200}
-                      onChange={(e) => setMotivo(e.target.value)}
-                      placeholder='Ou escreva aqui...'
-                      aria-label='Motivo da dose'
-                      className={caixaCampo}
-                    />
-                  </div>
-                </div>
-              )}
+              <h2 className={tituloSecao}>Quando você tomou?</h2>
+              <div className='flex flex-wrap items-center gap-2'>
+                {diaDose === hoje ? (
+                  <>
+                    <button type='button' className={chip(doseAgora)} onClick={() => setDoseAgora(true)}>
+                      Agora
+                    </button>
+                    <button
+                      type='button'
+                      className={chip(!doseAgora)}
+                      onClick={() => {
+                        setDoseAgora(false);
+                        setHoraDose(horaAgora());
+                      }}
+                    >
+                      Outro horário
+                    </button>
+                  </>
+                ) : (
+                  <span className='text-sm font-bold text-brand-navy'>Em {dataBr(diaDose)}, às</span>
+                )}
+                {(diaDose !== hoje || !doseAgora) && (
+                  <input
+                    type='time'
+                    value={horaDose}
+                    aria-label='Horário em que tomou'
+                    onChange={(e) => {
+                      setHoraDose(e.target.value);
+                      setErros((er) => ({ ...er, hora: "" }));
+                    }}
+                    className={`bg-gray-100 rounded-2xl px-3 py-2 font-black text-brand-navy outline-none border-2 focus:border-brand-blue ${
+                      erros.hora ? "border-brand-danger" : "border-transparent"
+                    }`}
+                  />
+                )}
+              </div>
+              {erros.hora && <p className='text-xs text-brand-danger'>{erros.hora}</p>}
             </section>
           )}
-
-          {/* Cor */}
-          <section className={cartao}>
-            <h2 className={tituloSecao}>Cor para identificar</h2>
-            <div className='flex flex-wrap gap-3'>
-              {(Object.keys(CORES) as CorRemedio[]).map((c) => (
-                <button
-                  key={c}
-                  type='button'
-                  onClick={() => campo("cor", form.cor === c ? null : c)}
-                  aria-label={CORES[c].nome}
-                  aria-pressed={form.cor === c}
-                  className='w-10 h-10 rounded-full flex items-center justify-center transition-transform active:scale-90'
-                  style={{
-                    backgroundColor: CORES[c].forte,
-                    boxShadow: form.cor === c ? `0 0 0 3px #fff, 0 0 0 5px ${CORES[c].forte}` : undefined,
-                  }}
-                >
-                  {form.cor === c && <Check size={20} color='#fff' strokeWidth={3} />}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {/* Detalhes */}
-          <details className='bg-white rounded-[28px] shadow-sm border border-gray-100 group'>
-            <summary className='list-none cursor-pointer p-5 flex items-center justify-between'>
-              <span className={tituloSecao}>Mais detalhes (opcional)</span>
-              <ChevronRight size={18} className='text-gray-400 transition-transform group-open:rotate-90' />
-            </summary>
-            <div className='px-5 pb-5 space-y-3'>
-              <label className='flex flex-col gap-1'>
-                <span className='text-xs font-bold text-gray-500'>Princípio ativo</span>
-                <input
-                  value={form.principio_ativo}
-                  maxLength={120}
-                  onChange={(e) => campo("principio_ativo", e.target.value)}
-                  placeholder='Ex.: dipirona monoidratada'
-                  className={caixaCampo}
-                />
-              </label>
-              <label className='flex flex-col gap-1'>
-                <span className='text-xs font-bold text-gray-500'>Código de barras</span>
-                <input
-                  value={form.codigo_barras}
-                  inputMode='numeric'
-                  maxLength={14}
-                  onChange={(e) => campo("codigo_barras", e.target.value.replace(/\D/g, ""))}
-                  className={caixaCampo}
-                />
-              </label>
-              <label className='flex flex-col gap-1'>
-                <span className='text-xs font-bold text-gray-500'>Observações</span>
-                <textarea
-                  value={form.observacoes}
-                  maxLength={500}
-                  rows={3}
-                  onChange={(e) => campo("observacoes", e.target.value)}
-                  placeholder='Ex.: tomar depois do café'
-                  className={`${caixaCampo} resize-none`}
-                />
-              </label>
-            </div>
-          </details>
 
           {medId && (
             <label className='flex items-center justify-between gap-3 bg-white rounded-[28px] p-5 shadow-sm border border-gray-100'>
@@ -1046,14 +848,14 @@ export const MedicamentoFormPage = () => {
 
           <div className='pt-2'>
             <Button onClick={salvar} isLoading={salvando} disabled={lendo || excluindo}>
-              {!medId && !agendado && registrarAgora ? "Salvar e registrar dose" : "Salvar"}
+              {tratamento ? (medId ? "Salvar" : "Salvar tratamento") : "Registrar dose"}
             </Button>
 
             {medId &&
               (confirmarExclusao ? (
                 <div className='bg-white rounded-3xl p-4 border border-brand-danger/30 space-y-3 mt-3'>
                   <p className='text-sm font-medium text-gray-700'>
-                    Excluir este remédio e todo o histórico de doses?
+                    Excluir este tratamento e todo o histórico de doses?
                   </p>
                   <Button variant='danger' onClick={excluir} isLoading={excluindo}>
                     Sim, excluir
@@ -1068,7 +870,7 @@ export const MedicamentoFormPage = () => {
                   onClick={() => setConfirmarExclusao(true)}
                   className='w-full flex items-center justify-center gap-2 py-3 text-sm font-black uppercase tracking-widest text-brand-danger'
                 >
-                  <Trash2 size={16} /> Excluir remédio
+                  <Trash2 size={16} /> Excluir tratamento
                 </button>
               ))}
           </div>

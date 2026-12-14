@@ -16,9 +16,11 @@ FORMAS = {
 STATUS_TOMADA = ("tomado", "pulado")
 
 # "agendado": tratamento com horários (contínuo ou por alguns dias).
-# "quando_precisar": sem horários; a pessoa registra cada dose que tomar
-# (ex.: um analgésico para dor de cabeça, mesmo que seja uma dose só).
-USOS = ("agendado", "quando_precisar")
+# "dose_unica": a pessoa registra, a partir da caixa, um remédio que tomou uma vez
+# (ex.: um analgésico para dor de cabeça). Vai para o histórico e não vira lista.
+USOS = ("agendado", "dose_unica")
+# Nome usado numa versão anterior; o banco é convertido no init_db.
+_USO_ANTIGO = {"quando_precisar": "dose_unica"}
 # Cores para a pessoa diferenciar os remédios na agenda e no calendário.
 CORES = ("azul", "verde", "roxo", "rosa", "laranja", "amarelo", "vermelho", "cinza")
 
@@ -91,6 +93,7 @@ def validar_medicamento(dados, hoje=None):
         return None, "Forma do remédio inválida."
 
     uso = dados.get("uso") or "agendado"
+    uso = _USO_ANTIGO.get(uso, uso)
     if uso not in USOS:
         return None, "Tipo de uso inválido."
     cor = dados.get("cor") or None
@@ -140,6 +143,7 @@ def validar_medicamento(dados, hoje=None):
     return {
         "nome": nome,
         "principio_ativo": texto(dados.get("principio_ativo"), 160) or None,
+        "indicacao": texto(dados.get("indicacao"), 160) or None,
         "concentracao": texto(dados.get("concentracao"), 60) or None,
         "forma": forma or None,
         "dose": dose,
@@ -153,6 +157,22 @@ def validar_medicamento(dados, hoje=None):
         "uso": uso,
         "cor": cor,
     }, None
+
+
+def validar_quando_tomou(valor, hoje):
+    """{'data': 'AAAA-MM-DD', 'horario': 'HH:MM'} da dose única.
+
+    Retorna ((dia, horario), None) ou (None, mensagem). Aceita até 1 ano para trás e
+    1 dia à frente (margem para o fuso do celular)."""
+    if not isinstance(valor, dict):
+        return None, "Informe quando você tomou o remédio."
+    dia = data_valida(valor.get("data")) if valor.get("data") else None
+    horario = hora_valida(valor.get("horario"))
+    if not dia or not horario:
+        return None, "Informe o dia e o horário em que você tomou."
+    if (dia - hoje).days > 1 or (hoje - dia).days > 366:
+        return None, "Só dá para registrar doses de hoje ou de dias anteriores."
+    return (dia, horario), None
 
 
 # ── Conversão para o banco (listas viram texto "08:00,20:00" / "0,2,4") ──────
@@ -222,7 +242,7 @@ def agenda_do_dia(medicamentos, dia, tomadas):
     tomadas: {(medicamento_id, 'HH:MM'): 'tomado'|'pulado' ou {'status', 'observacao'}}
              registradas nesse dia.
     As doses previstas aparecem mesmo sem marcação. As registradas fora da agenda
-    (remédio "quando precisar" ou dose extra) aparecem como avulsas.
+    (dose única ou dose extra de um tratamento) aparecem como avulsas.
     """
     doses, previstas = [], set()
     por_id = {m["id"]: m for m in medicamentos}

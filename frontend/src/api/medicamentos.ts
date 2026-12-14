@@ -17,6 +17,7 @@ const comFoto = (foto: Blob) => {
 const multipart = { headers: { "Content-Type": "multipart/form-data" } };
 
 export const medicamentosService = {
+  /** Só os tratamentos (a dose única não vira lista). */
   listar: async (): Promise<Medicamento[]> => (await api.get("/api/medicamentos")).data,
 
   buscar: async (id: number): Promise<Medicamento> =>

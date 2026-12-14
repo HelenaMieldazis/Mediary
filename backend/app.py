@@ -338,12 +338,16 @@ def init_db():
                     REFERENCES Medicamentos(id) ON DELETE CASCADE
             ) {_OPCOES_TABELA}
         """)
-        # "agendado" (com horários) ou "quando_precisar" (dose avulsa, ex.: dor de cabeça).
+        # "agendado" (tratamento com horários) ou "dose_unica" (registrada na hora, pela caixa).
         _adicionar_coluna(cursor, "Medicamentos", "uso",
                           "VARCHAR(16) NOT NULL DEFAULT 'agendado' AFTER ativo")
         _adicionar_coluna(cursor, "Medicamentos", "cor", "VARCHAR(12) NULL AFTER uso")
         # Motivo de uma dose avulsa (ex.: "dor de cabeça"). Texto curto, opcional.
         _adicionar_coluna(cursor, "TomadaMedicamento", "observacao", "VARCHAR(200) NULL AFTER status")
+        # Para que o remédio serve, em poucas palavras (lido pela IA ou digitado).
+        _adicionar_coluna(cursor, "Medicamentos", "indicacao", "VARCHAR(160) NULL AFTER principio_ativo")
+        # Nome antigo do tipo de uso (versão anterior do app).
+        cursor.execute("UPDATE Medicamentos SET uso = 'dose_unica' WHERE uso = 'quando_precisar'")
         conn.commit()
     finally:
         conn.close()
@@ -1306,7 +1310,7 @@ FOTO_MED_LADO = 800        # foto guardada no cadastro do remédio
 FOTO_LEITURA_LADO = 1568   # foto enviada à IA para ler a caixa (não é guardada)
 MSG_MED_NAO_ENCONTRADO = "Remédio não encontrado."
 
-_COLUNAS_MED = """m.id, m.nome, m.principio_ativo, m.concentracao, m.forma, m.dose, m.horarios,
+_COLUNAS_MED = """m.id, m.nome, m.principio_ativo, m.indicacao, m.concentracao, m.forma, m.dose, m.horarios,
     m.dias_semana, m.data_inicio, m.data_fim, m.observacoes, m.codigo_barras, m.ativo,
     m.uso, m.cor, m.criado_em, (f.medicamento_id IS NOT NULL) AS tem_foto"""
 
@@ -1334,7 +1338,7 @@ def _buscar_medicamentos(cursor, uid, med_id=None):
 
 
 def _valores_med(m):
-    return (m["nome"], m["principio_ativo"], m["concentracao"], m["forma"], m["dose"],
+    return (m["nome"], m["principio_ativo"], m["indicacao"], m["concentracao"], m["forma"], m["dose"],
             meds.horarios_para_banco(m["horarios"]), meds.dias_para_banco(m["dias_semana"]),
             m["data_inicio"], m["data_fim"], m["observacoes"], m["codigo_barras"], int(m["ativo"]),
             m["uso"], m["cor"])
@@ -1349,19 +1353,30 @@ def _hoje_local():
 def api_medicamentos():
     uid = request.current_user["usuario_id"]
     if request.method == "POST":
-        med, erro = meds.validar_medicamento(request.get_json(silent=True), hoje=_hoje_local())
+        corpo = request.get_json(silent=True)
+        med, erro = meds.validar_medicamento(corpo, hoje=_hoje_local())
         if erro:
             return jsonify({"error": erro}), 400
+        quando = None
+        if med["uso"] == "dose_unica":
+            quando, erro = meds.validar_quando_tomou(corpo.get("quando_tomou"), _hoje_local())
+            if erro:
+                return jsonify({"error": erro}), 400
+            med["data_inicio"] = quando[0]
         try:
             conn = get_db()
             try:
                 cursor = conn.cursor(DictCursor)
-                cursor.execute("""INSERT INTO Medicamentos (nome, principio_ativo, concentracao, forma,
-                                      dose, horarios, dias_semana, data_inicio, data_fim, observacoes,
+                cursor.execute("""INSERT INTO Medicamentos (nome, principio_ativo, indicacao, concentracao,
+                                      forma, dose, horarios, dias_semana, data_inicio, data_fim, observacoes,
                                       codigo_barras, ativo, uso, cor, usuario_id)
-                                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                                _valores_med(med) + (uid,))
                 novo_id = cursor.lastrowid
+                if quando:
+                    # Dose única: o remédio e a dose entram juntos (mesma transação).
+                    cursor.execute("""INSERT INTO TomadaMedicamento (medicamento_id, data, horario, status)
+                                      VALUES (%s, %s, %s, 'tomado')""", (novo_id,) + quando)
                 conn.commit()
                 criado = _buscar_medicamentos(cursor, uid, novo_id)[0]
             finally:
@@ -1374,7 +1389,10 @@ def api_medicamentos():
     try:
         conn = get_db()
         try:
-            lista = _buscar_medicamentos(conn.cursor(DictCursor), uid)
+            # Só tratamentos: a dose única não vira lista para reaproveitar; ela fica
+            # no histórico (agenda do dia e calendário).
+            lista = [m for m in _buscar_medicamentos(conn.cursor(DictCursor), uid)
+                     if m["uso"] == "agendado"]
         finally:
             conn.close()
     except Exception as e:
@@ -1404,7 +1422,7 @@ def api_medicamento_detalhe(med_id):
                     return jsonify({"error": MSG_MED_NAO_ENCONTRADO}), 404
                 return jsonify({"message": "Remédio excluído."})
             if request.method == "PUT":
-                cursor.execute("""UPDATE Medicamentos SET nome=%s, principio_ativo=%s, concentracao=%s,
+                cursor.execute("""UPDATE Medicamentos SET nome=%s, principio_ativo=%s, indicacao=%s, concentracao=%s,
                                       forma=%s, dose=%s, horarios=%s, dias_semana=%s, data_inicio=%s,
                                       data_fim=%s, observacoes=%s, codigo_barras=%s, ativo=%s,
                                       uso=%s, cor=%s
@@ -1534,7 +1552,7 @@ def api_medicamentos_calendario():
 def api_medicamento_tomada(med_id):
     """Marca uma dose como tomada/pulada (POST) ou desfaz a marcação (DELETE).
 
-    Fora dos horários previstos (remédio "quando precisar" ou dose extra), a dose é
+    Fora dos horários previstos (dose extra de um tratamento), a dose é
     avulsa: só pode ser "tomado" e pode levar um motivo curto em 'observacao'."""
     uid = request.current_user["usuario_id"]
     data = request.get_json(silent=True) or {}
@@ -1561,9 +1579,18 @@ def api_medicamento_tomada(med_id):
                 cursor.execute("""DELETE FROM TomadaMedicamento
                                   WHERE medicamento_id = %s AND data = %s AND horario = %s""",
                                (med_id, dia, horario))
+                if encontrados[0]["uso"] == "dose_unica":
+                    # A dose única só existe pela dose: desfeita a dose, some o registro.
+                    cursor.execute("""DELETE FROM Medicamentos m WHERE m.id = %s AND m.usuario_id = %s
+                                      AND NOT EXISTS (SELECT 1 FROM TomadaMedicamento t
+                                                      WHERE t.medicamento_id = m.id)""",
+                                   (med_id, uid))
                 conn.commit()
                 return jsonify({"status": None})
             med = encontrados[0]
+            if med["uso"] == "dose_unica":
+                return jsonify({"error": "Esse remédio foi registrado como dose única. "
+                                         "Para uma nova dose, registre de novo pela caixa."}), 400
             if not meds.dose_agendada(med, dia, horario) and status != "tomado":
                 return jsonify({"error": "Só dá para pular uma dose que estava na agenda."}), 400
             cursor.execute("""INSERT INTO TomadaMedicamento (medicamento_id, data, horario, status,

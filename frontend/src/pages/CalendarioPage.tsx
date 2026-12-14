@@ -8,30 +8,24 @@ import { BottomSheetAddSintoma } from "../components/BottomSheetAddSintoma";
 import { ModalViewSintomas } from "../components/ModalViewSintomas";
 import { AssistenteIA } from "../components/AssistenteIA";
 import { iaService } from "../api/ia";
-import { RegistrarDoseSheet } from "../components/RegistrarDoseSheet";
 import { isoDe } from "../features/medicamentos/agenda";
 
 export const CalendarioPage = () => {
   const navigate = useNavigate();
   const user = useAuthStore((state) => state.user);
   const fotoUrl = useAuthStore((state) => state.fotoUrl);
-  const { selectedDate, setSelectedDate, fetchCalendarioInfo } = useSintomasStore();
+  const { selectedDate, setSelectedDate } = useSintomasStore();
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isViewOpen, setIsViewOpen] = useState(false);
   const [isIaOpen, setIsIaOpen] = useState(false);
   const [iaDisponivel, setIaDisponivel] = useState(false);
-  const [isRemedioOpen, setIsRemedioOpen] = useState(false);
-  const [versaoRemedios, setVersaoRemedios] = useState(0);
 
-  // Dose de remédio vai para o dia selecionado (ou hoje, se o selecionado for futuro).
+  // Remédio tomado vai para o dia selecionado (ou hoje, se o selecionado for futuro).
+  // Ao voltar do registro, o calendário recarrega e mostra o selo do remédio.
   const hojeIso = isoDe(new Date());
   const diaSelecionado = isoDe(selectedDate);
   const diaDaDose = diaSelecionado <= hojeIso ? diaSelecionado : hojeIso;
-  const doseRegistrada = () => {
-    setVersaoRemedios((v) => v + 1);
-    void fetchCalendarioInfo(selectedDate.getFullYear(), selectedDate.getMonth() + 1);
-  };
 
   // O atalho da IA só aparece se o servidor tiver a IA configurada.
   useEffect(() => {
@@ -155,20 +149,13 @@ export const CalendarioPage = () => {
           <Plus className='size-[clamp(3rem,8dvh,4rem)]' strokeWidth={1.5} />
         </button>
         <button
-          onClick={() => setIsRemedioOpen(true)}
+          onClick={() => navigate(`/medicamentos/novo?data=${diaDaDose}&voltar=/`)}
           className='flex items-center gap-2 whitespace-nowrap bg-brand-teal text-white text-sm font-black rounded-full px-4 py-2.5 shadow-md active:scale-95 transition-transform'
         >
           <Pill size={16} />
           Remédio
         </button>
       </div>
-
-      <RegistrarDoseSheet
-        isOpen={isRemedioOpen}
-        onClose={() => setIsRemedioOpen(false)}
-        dia={diaDaDose}
-        onRegistrado={doseRegistrada}
-      />
 
       <BottomSheetAddSintoma
         isOpen={isAddOpen}
@@ -180,7 +167,6 @@ export const CalendarioPage = () => {
       <ModalViewSintomas
         isOpen={isViewOpen}
         onClose={() => setIsViewOpen(false)}
-        versaoRemedios={versaoRemedios}
       />
     </div>
   );

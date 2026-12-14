@@ -87,15 +87,3 @@ export function lerDose(dose: string, forma?: string | null): number | null {
   }
   return null;
 }
-
-/** Motivos rápidos para uma dose avulsa. */
-export const MOTIVOS = [
-  "Dor de cabeça",
-  "Febre",
-  "Cólica",
-  "Dor no corpo",
-  "Enjoo",
-  "Alergia",
-  "Azia",
-  "Insônia",
-];

@@ -122,10 +122,10 @@ class Agenda(unittest.TestCase):
                          [("Losartana", "08:00", "tomado"), ("Vitamina D", "12:00", None),
                           ("Losartana", "20:00", None)])
 
-    def test_quando_precisar_e_doses_avulsas(self):
+    def test_dose_unica_e_doses_avulsas(self):
         agendado = self.med()
-        sos = self.med(id=2, nome="Dipirona", horarios=[], uso="quando_precisar", cor="laranja")
-        pausado_sos = self.med(id=3, nome="Antialérgico", horarios=[], uso="quando_precisar",
+        sos = self.med(id=2, nome="Dipirona", horarios=[], uso="dose_unica", cor="laranja")
+        pausado_sos = self.med(id=3, nome="Antialérgico", horarios=[], uso="dose_unica",
                                ativo=False)
         tomadas = {
             (2, "14:30"): {"status": "tomado", "observacao": "Dor de cabeça"},
@@ -144,20 +144,35 @@ class Agenda(unittest.TestCase):
         ])
         dipirona = doses[2]
         self.assertEqual((dipirona["observacao"], dipirona["cor"], dipirona["uso"]),
-                         ("Dor de cabeça", "laranja", "quando_precisar"))
+                         ("Dor de cabeça", "laranja", "dose_unica"))
         self.assertTrue(meds.dose_agendada(agendado, HOJE, "20:00"))
         self.assertFalse(meds.dose_agendada(agendado, HOJE, "15:00"))
         self.assertFalse(meds.dose_agendada(sos, HOJE, "14:30"))
 
 
-class QuandoPrecisar(unittest.TestCase):
+class DoseUnica(unittest.TestCase):
     def test_sem_horarios_e_sem_termino(self):
         m, erro = meds.validar_medicamento({"nome": "Dipirona", "dose": "1 comprimido",
-                                            "uso": "quando_precisar", "horarios": ["08:00"],
+                                            "uso": "dose_unica", "horarios": ["08:00"],
                                             "dias_semana": [1], "data_fim": "2026-12-20"}, HOJE)
         self.assertIsNone(erro)
         self.assertEqual((m["uso"], m["horarios"], m["dias_semana"], m["data_fim"]),
-                         ("quando_precisar", [], [], None))
+                         ("dose_unica", [], [], None))
+
+    def test_nome_antigo_vira_dose_unica_e_indicacao(self):
+        m, erro = meds.validar_medicamento({"nome": "Dipirona", "dose": "1 comprimido",
+                                            "uso": "quando_precisar",
+                                            "indicacao": "Analgésico e antitérmico"}, HOJE)
+        self.assertIsNone(erro)
+        self.assertEqual((m["uso"], m["indicacao"]), ("dose_unica", "Analgésico e antitérmico"))
+
+    def test_quando_tomou(self):
+        ok, erro = meds.validar_quando_tomou({"data": "2026-12-14", "horario": "14:30"}, HOJE)
+        self.assertEqual((ok, erro), ((HOJE, "14:30"), None))
+        self.assertIsNotNone(meds.validar_quando_tomou({"data": "2026-12-14"}, HOJE)[1])
+        self.assertIsNotNone(meds.validar_quando_tomou("agora", HOJE)[1])
+        self.assertIsNotNone(meds.validar_quando_tomou({"data": "2026-12-20", "horario": "08:00"}, HOJE)[1])
+        self.assertIsNotNone(meds.validar_quando_tomou({"data": "2025-01-01", "horario": "08:00"}, HOJE)[1])
 
     def test_uso_e_cor(self):
         base = {"nome": "X", "dose": "1", "horarios": ["08:00"]}
@@ -175,7 +190,8 @@ class LerCaixa(unittest.TestCase):
     def saida(self, **extra):
         base = {"e_embalagem_de_remedio": True, "legivel": True, "nome": "Losartana Potássica",
                 "principio_ativo": "losartana potássica", "concentracao": "50 mg",
-                "forma": "COMPRIMIDO", "quantidade": "30 comprimidos", "codigo_barras": "7891234567895"}
+                "forma": "COMPRIMIDO", "quantidade": "30 comprimidos", "codigo_barras": "7891234567895",
+                "para_que_serve": "Controle da pressão arterial"}
         base.update(extra)
         return base
 
@@ -189,6 +205,7 @@ class LerCaixa(unittest.TestCase):
         self.assertEqual(r["situacao"], "ok")
         self.assertEqual(r["rascunho"]["nome"], "Losartana Potássica")
         self.assertEqual(r["rascunho"]["codigo_barras"], "7891234567895")
+        self.assertEqual(r["rascunho"]["para_que_serve"], "Controle da pressão arterial")
         modelo, _system, conteudo, schema = chamada.call_args.args[:4]
         self.assertEqual(modelo, "claude-haiku-5-5")
         self.assertEqual(conteudo[0]["type"], "image")

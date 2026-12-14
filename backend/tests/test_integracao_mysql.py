@@ -656,45 +656,56 @@ class IntegracaoMySQL(unittest.TestCase):
         self.assertEqual(self._sql("SELECT COUNT(*) FROM TomadaMedicamento WHERE medicamento_id=%s", (med["id"],))[0][0], 0)
         self.assertEqual(self.client.get(f"/api/medicamentos/{med['id']}", headers=ha).status_code, 404)
 
-    def test_remedio_quando_precisar_dose_avulsa_e_calendario(self):
+    def test_dose_unica_registrada_pela_caixa_e_calendario(self):
         ha, _ = self._novo_usuario("Dora Dor", "dora.dor@exemplo.com")
         hb, _ = self._novo_usuario("Beto", "beto.dor@exemplo.com")
         hoje = mediary._hoje_local()
         ontem = hoje - timedelta(days=1)
-
-        sos = self._remedio(ha, nome="Dipirona", dose="1 comprimido", uso="quando_precisar",
-                            cor="laranja", horarios=["08:00"], data_fim=hoje.isoformat())
-        self.assertEqual((sos["uso"], sos["cor"], sos["horarios"], sos["data_fim"]),
-                         ("quando_precisar", "laranja", [], None))
-        trat = self._remedio(ha)  # agendado 08:00 e 20:00
+        trat = self._remedio(ha)  # tratamento: 08:00 e 20:00
         self.assertEqual((trat["uso"], trat["cor"]), ("agendado", None))
 
-        # Sem dose registrada, o "quando precisar" não aparece na agenda.
-        ag = self.client.get(f"/api/medicamentos/agenda?data={hoje.isoformat()}", headers=ha).get_json()
-        self.assertEqual([d["nome"] for d in ag["doses"]], ["Losartana", "Losartana"])
+        # Dose única: remédio e dose entram juntos, num POST só.
+        corpo = {"nome": "Dipirona", "principio_ativo": "dipirona monoidratada",
+                 "indicacao": "Analgésico e antitérmico", "concentracao": "500 mg",
+                 "forma": "COMPRIMIDO", "dose": "1 comprimido", "uso": "dose_unica",
+                 "horarios": ["08:00"], "data_fim": hoje.isoformat(),
+                 "quando_tomou": {"data": hoje.isoformat(), "horario": "14:30"}}
+        r = self.client.post("/api/medicamentos", json=corpo, headers=ha)
+        self.assertEqual(r.status_code, 201, r.get_json())
+        unica = r.get_json()
+        self.assertEqual((unica["uso"], unica["horarios"], unica["data_fim"], unica["indicacao"]),
+                         ("dose_unica", [], None, "Analgésico e antitérmico"))
+        self.assertEqual(self._sql("SELECT data, horario, status FROM TomadaMedicamento WHERE medicamento_id=%s",
+                                   (unica["id"],)), ((hoje, "14:30", "tomado"),))
+        # Sem "quando tomou", ou no futuro: nada é gravado.
+        antes = self._sql("SELECT COUNT(*) FROM Medicamentos")[0][0]
+        for quando in (None, {"data": hoje.isoformat()},
+                       {"data": (hoje + timedelta(days=5)).isoformat(), "horario": "08:00"}):
+            r = self.client.post("/api/medicamentos", json={**corpo, "quando_tomou": quando}, headers=ha)
+            self.assertEqual(r.status_code, 400, quando)
+        self.assertEqual(self._sql("SELECT COUNT(*) FROM Medicamentos")[0][0], antes)
+        ontem_unica = self.client.post("/api/medicamentos", headers=ha, json={
+            "nome": "Dorflex", "dose": "1 comprimido", "uso": "dose_unica",
+            "quando_tomou": {"data": ontem.isoformat(), "horario": "22:10"}}).get_json()
 
-        url = f"/api/medicamentos/{sos['id']}/tomadas"
-        r = self.client.post(url, json={"data": hoje.isoformat(), "horario": "14:30", "status": "tomado",
-                                        "observacao": "  Dor de cabeça  "}, headers=ha)
-        self.assertEqual(r.status_code, 200, r.get_json())
-        # Registrar de novo no mesmo minuto, sem motivo, não apaga o motivo anterior.
-        self.client.post(url, json={"data": hoje.isoformat(), "horario": "14:30", "status": "tomado"},
-                         headers=ha)
-        # Dose avulsa não pode ser "pulada".
-        r = self.client.post(url, json={"data": hoje.isoformat(), "horario": "16:00", "status": "pulado"},
+        # A dose única não entra na lista para reaproveitar; só os tratamentos.
+        lista = self.client.get("/api/medicamentos", headers=ha).get_json()
+        self.assertEqual([m["id"] for m in lista], [trat["id"]])
+        # E não aceita nova dose: cada dose única é registrada de novo pela caixa.
+        url = f"/api/medicamentos/{unica['id']}/tomadas"
+        r = self.client.post(url, json={"data": hoje.isoformat(), "horario": "16:00", "status": "tomado"},
                              headers=ha)
         self.assertEqual(r.status_code, 400)
-        # Dose extra de um remédio agendado, fora do horário: vira avulsa.
+
+        # Dose extra de um tratamento, fora do horário: vira avulsa.
         r = self.client.post(f"/api/medicamentos/{trat['id']}/tomadas",
                              json={"data": hoje.isoformat(), "horario": "15:00", "status": "tomado"}, headers=ha)
         self.assertEqual(r.status_code, 200)
         self.client.post(f"/api/medicamentos/{trat['id']}/tomadas",
                          json={"data": hoje.isoformat(), "horario": "08:00", "status": "pulado"}, headers=ha)
-        self.client.post(url, json={"data": ontem.isoformat(), "horario": "22:10", "status": "tomado"},
-                         headers=ha)
-        # Outra pessoa não registra dose no remédio de Dora.
-        self.assertEqual(self.client.post(url, json={"data": hoje.isoformat(), "horario": "10:00",
-                                                     "status": "tomado"}, headers=hb).status_code, 404)
+        # Outra pessoa não mexe na dose de Dora.
+        self.assertEqual(self.client.delete(url, json={"data": hoje.isoformat(), "horario": "14:30"},
+                                            headers=hb).status_code, 404)
 
         ag = self.client.get(f"/api/medicamentos/agenda?data={hoje.isoformat()}", headers=ha).get_json()
         self.assertEqual([(d["nome"], d["horario"], d["status"], d["avulsa"]) for d in ag["doses"]], [
@@ -703,7 +714,7 @@ class IntegracaoMySQL(unittest.TestCase):
             ("Losartana", "15:00", "tomado", True),
             ("Losartana", "20:00", None, False),
         ])
-        self.assertEqual((ag["doses"][1]["observacao"], ag["doses"][1]["cor"]), ("Dor de cabeça", "laranja"))
+        self.assertEqual(ag["doses"][1]["uso"], "dose_unica")
 
         # Calendário do mês: só conta doses tomadas (a pulada não entra).
         cal = self.client.get(f"/api/medicamentos/calendario?ano={hoje.year}&mes={hoje.month}",
@@ -716,16 +727,17 @@ class IntegracaoMySQL(unittest.TestCase):
         self.assertEqual(self.client.get("/api/medicamentos/calendario?ano=x&mes=1", headers=ha).status_code, 400)
         self.assertEqual(self.client.get("/api/medicamentos/calendario?ano=2026&mes=13", headers=ha).status_code, 400)
 
-        # Desfazer a dose avulsa.
+        # Desfazer a dose única apaga também o registro do remédio.
         self.client.delete(url, json={"data": hoje.isoformat(), "horario": "14:30"}, headers=ha)
+        self.assertEqual(self.client.get(f"/api/medicamentos/{unica['id']}", headers=ha).status_code, 404)
         cal = self.client.get(f"/api/medicamentos/calendario?ano={hoje.year}&mes={hoje.month}",
                               headers=ha).get_json()
         self.assertEqual(cal.get(hoje.isoformat()), 1)
-
-        # Trocar para "quando precisar" num PUT apaga horários e término.
-        r = self.client.put(f"/api/medicamentos/{trat['id']}", headers=ha, json={
-            "nome": "Losartana", "dose": "1 comprimido", "uso": "quando_precisar", "cor": "azul"})
-        self.assertEqual((r.get_json()["uso"], r.get_json()["horarios"]), ("quando_precisar", []))
+        # Desfazer a dose extra de um tratamento não apaga o tratamento.
+        self.client.delete(f"/api/medicamentos/{trat['id']}/tomadas",
+                           json={"data": hoje.isoformat(), "horario": "15:00"}, headers=ha)
+        self.assertEqual(self.client.get(f"/api/medicamentos/{trat['id']}", headers=ha).status_code, 200)
+        self.assertEqual(self.client.get(f"/api/medicamentos/{ontem_unica['id']}", headers=ha).status_code, 200)
 
     def test_migracao_colunas_novas_dos_remedios(self):
         """Banco já em produção (sem uso/cor/observacao): o init_db acrescenta as colunas
@@ -733,13 +745,20 @@ class IntegracaoMySQL(unittest.TestCase):
         h, uid = self._novo_usuario("Mig Ração", "migracao.remedio@exemplo.com")
         self._sql("ALTER TABLE Medicamentos DROP COLUMN cor")
         self._sql("ALTER TABLE Medicamentos DROP COLUMN uso")
+        self._sql("ALTER TABLE Medicamentos DROP COLUMN indicacao")
         self._sql("ALTER TABLE TomadaMedicamento DROP COLUMN observacao")
         self._sql("""INSERT INTO Medicamentos (usuario_id, nome, dose, horarios, data_inicio)
                      VALUES (%s, 'Antigo', '1 comprimido', '09:00', CURDATE())""", (uid,))
         mediary.init_db()
         lista = self.client.get("/api/medicamentos", headers=h).get_json()
-        self.assertEqual([(m["nome"], m["uso"], m["cor"], m["horarios"]) for m in lista],
-                         [("Antigo", "agendado", None, ["09:00"])])
+        self.assertEqual([(m["nome"], m["uso"], m["cor"], m["horarios"], m["indicacao"]) for m in lista],
+                         [("Antigo", "agendado", None, ["09:00"], None)])
+        # O nome antigo "quando_precisar" (versão anterior) vira "dose_unica".
+        self._sql("""INSERT INTO Medicamentos (usuario_id, nome, dose, horarios, data_inicio, uso)
+                     VALUES (%s, 'Dipirona', '1', '', CURDATE(), 'quando_precisar')""", (uid,))
+        mediary.init_db()
+        self.assertEqual(self._sql("SELECT uso FROM Medicamentos WHERE usuario_id=%s AND nome='Dipirona'",
+                                   (uid,))[0][0], "dose_unica")
 
     def test_ia_ler_caixa_do_remedio(self):
         h, uid = self._novo_usuario("Tânia Caixa", "tania.caixa@exemplo.com")
@@ -754,13 +773,15 @@ class IntegracaoMySQL(unittest.TestCase):
         self.fake.responder_json({"e_embalagem_de_remedio": True, "legivel": True, "nome": "Dipirona Monoidratada",
                                   "principio_ativo": "dipirona monoidratada", "concentracao": "500 mg",
                                   "forma": "COMPRIMIDO", "quantidade": "10 comprimidos",
-                                  "codigo_barras": "7891234567890"})
+                                  "codigo_barras": "7891234567890",
+                                  "para_que_serve": "Analgésico e antitérmico"})
         foto = {"foto": (io.BytesIO(self._imagem(tamanho=(3000, 2000), gps=True)), "caixa.jpg")}
         r = self.client.post(rota, headers=h, content_type="multipart/form-data", data=foto)
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertEqual(r.get_json(), {"nome": "Dipirona Monoidratada", "principio_ativo": "dipirona monoidratada",
                                         "concentracao": "500 mg", "forma": "COMPRIMIDO",
-                                        "quantidade": "10 comprimidos", "codigo_barras": ""})  # verificador errado
+                                        "quantidade": "10 comprimidos", "codigo_barras": "",  # verificador errado
+                                    "para_que_serve": "Analgésico e antitérmico"})
         # Nada foi gravado: a pessoa confere e salva depois.
         self.assertEqual(self._sql("SELECT COUNT(*) FROM Medicamentos WHERE usuario_id=%s", (uid,))[0][0], 0)
 

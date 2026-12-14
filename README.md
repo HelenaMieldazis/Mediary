@@ -15,8 +15,8 @@
 - **Registro de sintomas** com tipo, subtipo, descrição, início e fim
 - **Edição e exclusão** de registros existentes
 - **Gerenciamento de perfil** (nome, e-mail, senha)
-- **Agenda de remédios**: tratamentos com horários (1x a 6x ao dia ou horários livres, dias da semana, por N dias ou uso contínuo) e remédios "quando precisar" (ex.: uma dose para dor de cabeça), com motivo opcional. Cada dose é marcada como tomada ou pulada e aparece no calendário junto com os sintomas
-- **Leitura da caixa com IA** (opcional): a IA lê nome, concentração, forma e código de barras impressos. Dose e horários sempre vêm da receita, preenchidos pela pessoa
+- **Remédios pela foto da caixa**: a pessoa tira a foto na hora (câmera) ou escolhe da galeria/arquivos, e escolhe entre **dose única** (só diz quando tomou; o registro não vira lista para reaproveitar) ou **tratamento** (horários de 1x a 6x ao dia ou livres, por N dias ou uso contínuo, que aparecem na agenda para marcar como tomado ou pulado). As doses aparecem no calendário junto com os sintomas
+- **Leitura da caixa com IA** (opcional): a IA lê nome, princípio ativo, concentração, forma e código de barras impressos, e diz em poucas palavras para que o remédio costuma servir. Dose e horários sempre vêm da receita, preenchidos pela pessoa
 - **PWA instalável** — funciona offline e pode ser adicionado à tela inicial
 - **API REST** própria, separada do frontend
 
