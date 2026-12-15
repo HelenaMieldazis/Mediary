@@ -739,6 +739,49 @@ class IntegracaoMySQL(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/medicamentos/{trat['id']}", headers=ha).status_code, 200)
         self.assertEqual(self.client.get(f"/api/medicamentos/{ontem_unica['id']}", headers=ha).status_code, 200)
 
+    def test_remedios_tomados_no_pdf(self):
+        ha, _ = self._novo_usuario("Paula Pdf", "paula.remedio.pdf@exemplo.com")
+        hb, _ = self._novo_usuario("Otávio", "otavio.remedio.pdf@exemplo.com")
+        hoje = mediary._hoje_local()
+        ontem = hoje - timedelta(days=1)
+        self._sintoma(ha, tipo="DOR", subtipo="CABEÇA", descricao=None, inicio=_txt(_dt(1, 18)), fim=None)
+        trat = self._remedio(ha, nome="Losartana", concentracao="50 mg", horarios=["08:00", "20:00"],
+                             data_inicio=(hoje - timedelta(days=60)).isoformat())
+        url = f"/api/medicamentos/{trat['id']}/tomadas"
+        self.client.post(url, json={"data": ontem.isoformat(), "horario": "08:00", "status": "tomado"}, headers=ha)
+        self.client.post(url, json={"data": ontem.isoformat(), "horario": "20:00", "status": "pulado"}, headers=ha)
+        antiga = (hoje - timedelta(days=40)).isoformat()
+        self.client.post(url, json={"data": antiga, "horario": "08:00", "status": "tomado"}, headers=ha)
+        self._remedio(ha, nome="Dipirona <b>gotas</b> & cia", dose="40 gotas", uso="dose_unica",
+                      quando_tomou={"data": hoje.isoformat(), "horario": "07:15"})
+        self._remedio(hb, nome="REMEDIO_DO_OTAVIO", uso="dose_unica",
+                      quando_tomou={"data": hoje.isoformat(), "horario": "09:00"})
+
+        periodo = {"data_inicio": (hoje - timedelta(days=30)).isoformat(), "data_fim": hoje.isoformat()}
+        r = self.client.post("/api/ia/relatorio/pdf", headers=ha, json={**periodo, "resumo": "Resumo revisado."})
+        self.assertEqual(r.status_code, 200)
+        r2 = self.client.get("/api/sintomas/relatorio/pdf", headers=ha, query_string=periodo)
+        self.assertEqual(r2.status_code, 200)
+        for dados in (r.data, r2.data):
+            texto = _texto_pdf(dados)
+            if texto is None:
+                continue
+            self.assertIn("Remédios tomados", texto)
+            self.assertIn("Losartana 50 mg", texto)
+            self.assertIn("Dipirona <b>gotas</b> & cia", texto)
+            self.assertIn("07:15", texto)
+            self.assertIn("Dose única", texto)
+            # Só as doses tomadas e no período: a pulada e a de 40 dias atrás ficam de fora.
+            self.assertIn("Total de doses tomadas: 2", texto)
+            self.assertNotIn("REMEDIO_DO_OTAVIO", texto)
+
+        # Sem doses no período, o PDF avisa.
+        r = self.client.post("/api/ia/relatorio/pdf", headers=hb, json={
+            "data_inicio": "2020-01-01", "data_fim": "2020-01-31", "resumo": "Nada."})
+        texto = _texto_pdf(r.data)
+        if texto is not None:
+            self.assertIn("Nenhum remédio registrado como tomado no período.", texto)
+
     def test_migracao_colunas_novas_dos_remedios(self):
         """Banco já em produção (sem uso/cor/observacao): o init_db acrescenta as colunas
         e os remédios antigos continuam como 'agendado'."""

@@ -419,8 +419,8 @@ export const ResumoIAPage = () => {
         <div className='fixed inset-x-0 bottom-0 z-30 bg-white/95 backdrop-blur border-t border-gray-100 px-5 pt-3 pb-[max(env(safe-area-inset-bottom),0.75rem)]'>
           <div className='max-w-md mx-auto'>
             <p className='text-[11px] font-bold text-gray-500 text-center mb-2'>
-              No PDF: resumo, {contagem(noPdf("destaques").length, "ponto", "pontos")} e{" "}
-              {contagem(noPdf("perguntas").length, "pergunta", "perguntas")}
+              No PDF: resumo, {contagem(noPdf("destaques").length, "ponto", "pontos")},{" "}
+              {contagem(noPdf("perguntas").length, "pergunta", "perguntas")} e remédios tomados
             </p>
             <div className='flex gap-3'>
               {podeEnviar && (
