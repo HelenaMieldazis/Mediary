@@ -17,7 +17,7 @@
 - **Gerenciamento de perfil** (nome, e-mail, senha)
 - **Remédios pela foto da caixa**: a pessoa tira a foto na hora (câmera) ou escolhe da galeria/arquivos, e escolhe entre **dose única** (só diz quando tomou; o registro não vira lista para reaproveitar) ou **tratamento** (horários de 1x a 6x ao dia ou livres, por N dias ou uso contínuo, que aparecem na agenda para marcar como tomado ou pulado). As doses aparecem no calendário junto com os sintomas
 - **Leitura da caixa com IA** (opcional): a IA lê nome, princípio ativo, concentração, forma e código de barras impressos, e diz em poucas palavras para que o remédio costuma servir. Dose e horários sempre vêm da receita, preenchidos pela pessoa
-- **Relatório em PDF** para a consulta, com os sintomas e os **remédios tomados** no período (data, hora, remédio, dose, dose única ou tratamento); na versão com IA, também o resumo revisado pela pessoa. A IA não recebe os remédios: a tabela é montada pelo app
+- **Relatório em PDF** para a consulta, com os sintomas e os **remédios tomados** no período (data, hora, remédio, dose, dose única ou tratamento); na versão com IA, também o resumo revisado pela pessoa. No resumo, a IA também lê as doses tomadas (remédio, dose, dia e hora; nunca nome ou e-mail) e só relata fatos: não diz se o remédio funcionou nem sugere remédio. A tabela e as contas são feitas pelo app
 - **PWA instalável** — funciona offline e pode ser adicionado à tela inicial
 - **API REST** própria, separada do frontend
 

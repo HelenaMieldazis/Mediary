@@ -38,7 +38,8 @@ export const ConsentimentoIA: React.FC<Props> = ({ onAceitar, onRecusar }) => {
 
       <ul className='text-sm text-gray-700 space-y-2 list-disc pl-5'>
         <li>
-          O que você escreve ou fala, e os sintomas que você registrou, são enviados para a{" "}
+          O que você escreve ou fala, os sintomas que você registrou e, no resumo para a consulta,
+          os remédios que você marcou como tomados (nome, dose, dia e hora) são enviados para a{" "}
           <b>Anthropic</b>, empresa responsável pelo modelo de IA, apenas para gerar a resposta.
         </li>
         <li>

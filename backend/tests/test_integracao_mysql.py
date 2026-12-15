@@ -369,6 +369,23 @@ class IntegracaoMySQL(unittest.TestCase):
         ontem = dia - timedelta(days=1)
         self.assertEqual(mediary.reservar_uso_ia(uid, "concorrencia", 1, dia=ontem), ontem)
 
+    def test_consentimento_antigo_precisa_ser_aceito_de_novo(self):
+        h, uid = self._novo_usuario("Vera Versão", "vera.versao@exemplo.com")
+        self._sintoma(h, tipo="TOSSE", descricao=None, inicio=_txt(_dt(2, 9)), fim=None)
+        self.client.post("/api/ia/consentimento", json={"aceito": True}, headers=h)
+        self.assertTrue(self.client.get("/api/ia/status", headers=h).get_json()["consentido"])
+        # Aceite feito no texto antigo (sem versão): vale como não consentido.
+        self._sql("UPDATE Usuarios SET ia_consentimento_versao = NULL WHERE id = %s", (uid,))
+        self.assertFalse(self.client.get("/api/ia/status", headers=h).get_json()["consentido"])
+        self.assertEqual(self.client.post("/api/ia/resumo", json={}, headers=h).status_code, 403)
+        self.client.post("/api/ia/consentimento", json={"aceito": True}, headers=h)
+        self.assertEqual(self._sql("SELECT ia_consentimento_versao FROM Usuarios WHERE id = %s", (uid,))[0][0],
+                         mediary.VERSAO_CONSENTIMENTO_IA)
+        # Revogar limpa a data e a versão.
+        self.client.post("/api/ia/consentimento", json={"aceito": False}, headers=h)
+        self.assertEqual(self._sql("SELECT ia_consentimento_em, ia_consentimento_versao FROM Usuarios WHERE id = %s",
+                                   (uid,))[0], (None, None))
+
     def test_ia_resumo_e_pdf(self):
         ha, uid = self._novo_usuario("Helena Privada", "helena.resumo@exemplo.com")
         hb, _ = self._novo_usuario("Igor", "igor.resumo@exemplo.com")
@@ -377,6 +394,12 @@ class IntegracaoMySQL(unittest.TestCase):
         self._sintoma(ha, tipo="NAUSEA", inicio=_txt(_dt(6, 20)))
         self._sintoma(hb, tipo="TOSSE", descricao="DADO_DO_IGOR", inicio=_txt(_dt(6, 9)))
         self.client.post("/api/ia/consentimento", json={"aceito": True}, headers=ha)
+        hoje = mediary._hoje_local()
+        for h, nome in ((ha, "Paracetamol"), (hb, "REMEDIO_DO_IGOR")):
+            r = self.client.post("/api/medicamentos", headers=h, json={
+                "nome": nome, "concentracao": "750 mg", "dose": "1 comprimido", "uso": "dose_unica",
+                "quando_tomou": {"data": hoje.isoformat(), "horario": "09:10"}})
+            self.assertEqual(r.status_code, 201, r.get_json())
 
         self.fake.responder_json({"resumo": "O paciente registrou 2 sintomas no período.",
                                   "destaques": ["Dor de cabeça com 2 h de duração."],
@@ -388,9 +411,12 @@ class IntegracaoMySQL(unittest.TestCase):
         body = self.fake.requisicoes[-1]["body"]
         self.assertEqual((body["model"], body["output_config"]["effort"]), ("claude-sonnet-5-5", "medium"))
         bruto = str(body)
-        for proibido in ("Helena", "helena.resumo@exemplo.com", "DADO_DO_IGOR"):
+        for proibido in ("Helena", "helena.resumo@exemplo.com", "DADO_DO_IGOR", "REMEDIO_DO_IGOR"):
             self.assertNotIn(proibido, bruto)
         self.assertIn("tomei dipirona", bruto)
+        # As doses de remédio do próprio paciente vão como dados, com as contas do app.
+        self.assertIn(f"{hoje.isoformat()} 09:10 | Paracetamol 750 mg | dose 1 comprimido | dose única", bruto)
+        self.assertIn("total_doses", bruto)
 
         # Resposta cortada (max_tokens) vira 422 e devolve a cota.
         self.fake.responder_json({"resumo": "x", "destaques": [], "perguntas": []}, stop_reason="max_tokens")

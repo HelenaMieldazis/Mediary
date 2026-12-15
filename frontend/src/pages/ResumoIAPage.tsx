@@ -217,7 +217,8 @@ export const ResumoIAPage = () => {
         </p>
       ) : (
         <p className='text-sm text-gray-600 font-medium'>
-          A IA lê os sintomas que você registrou e escreve um resumo com padrões, datas e horários.
+          A IA lê os sintomas e os remédios tomados que você registrou e escreve um resumo com
+          padrões, datas e horários.
           Você revisa e baixa em PDF para levar ao médico.
         </p>
       )}
