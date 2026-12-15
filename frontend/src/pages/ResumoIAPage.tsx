@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Check, ChevronLeft, FileDown, Loader2, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Check, ChevronLeft, FileDown, Loader2, Pencil, Plus, Share2, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "react-toastify";
 import { iaService, type PeriodoIA } from "../api/ia";
 import { getErrorMessage } from "../api/axios";
@@ -40,7 +40,7 @@ export const ResumoIAPage = () => {
   const [inicio, setInicio] = useState("");
   const [fim, setFim] = useState("");
   const [gerando, setGerando] = useState(false);
-  const [baixando, setBaixando] = useState(false);
+  const [ocupado, setOcupado] = useState<"baixar" | "enviar" | null>(null);
   const [dados, setDados] = useState<ResumoIA | null>(null);
   const [resumo, setResumo] = useState("");
   const [itens, setItens] = useState<Record<Secao, Item[]>>({ destaques: [], perguntas: [] });
@@ -49,6 +49,19 @@ export const ResumoIAPage = () => {
   // Qual texto está aberto para edição: "resumo", "destaques-3", "perguntas-7"...
   const [editando, setEditando] = useState<string | null>(null);
   const proximoId = useRef(1);
+  // PDF já gerado para o conteúdo atual: baixar e enviar não pedem de novo ao servidor.
+  const pdfPronto = useRef<{ chave: string; arquivo: File } | null>(null);
+  // "Enviar" só aparece onde o celular sabe compartilhar arquivos (WhatsApp, e-mail...).
+  const [podeEnviar] = useState(() => {
+    try {
+      return (
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: [new File([""], "teste.pdf", { type: "application/pdf" })] })
+      );
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     iaService
@@ -110,26 +123,55 @@ export const ResumoIAPage = () => {
 
   const noPdf = (s: Secao) => itens[s].filter((i) => i.incluir && i.texto.trim());
 
-  const baixar = async () => {
+  /** Gera (ou reaproveita) o PDF com o que está marcado. null = resumo vazio. */
+  const obterPdf = async (): Promise<File | null> => {
     if (!resumo.trim()) {
       toast.error("O resumo não pode ficar vazio.");
       setEditando("resumo");
-      return;
+      return null;
     }
     setEditando(null);
-    setBaixando(true);
+    const corpo = {
+      resumo: resumo.trim(),
+      destaques: noPdf("destaques").map((i) => i.texto.trim()),
+      perguntas: noPdf("perguntas").map((i) => i.texto.trim()),
+    };
+    const chave = JSON.stringify([periodoUsado.p, corpo]);
+    if (pdfPronto.current?.chave === chave) return pdfPronto.current.arquivo;
+    const blob = await iaService.baixarRelatorio(periodoUsado.p, corpo);
+    const arquivo = new File([blob], `mediary_resumo_${hojeIso()}.pdf`, { type: "application/pdf" });
+    pdfPronto.current = { chave, arquivo };
+    return arquivo;
+  };
+
+  const baixar = async () => {
+    setOcupado("baixar");
     try {
-      const blob = await iaService.baixarRelatorio(periodoUsado.p, {
-        resumo: resumo.trim(),
-        destaques: noPdf("destaques").map((i) => i.texto.trim()),
-        perguntas: noPdf("perguntas").map((i) => i.texto.trim()),
-      });
-      baixarBlob(blob, `mediary_resumo_${hojeIso()}.pdf`);
-      toast.success("PDF gerado!");
+      const arquivo = await obterPdf();
+      if (!arquivo) return;
+      baixarBlob(arquivo, arquivo.name);
+      toast.success("PDF baixado!");
     } catch (e) {
       toast.error(getErrorMessage(e, "Não foi possível gerar o PDF agora."));
     } finally {
-      setBaixando(false);
+      setOcupado(null);
+    }
+  };
+
+  const enviar = async () => {
+    setOcupado("enviar");
+    try {
+      const arquivo = await obterPdf();
+      if (!arquivo) return;
+      await navigator.share({ files: [arquivo], title: "Resumo para a consulta" });
+    } catch (e) {
+      const nome = (e as { name?: string }).name;
+      // Se gerar o PDF demorou, o celular pode exigir um novo toque para abrir o menu.
+      if (nome === "NotAllowedError") toast.info("O PDF está pronto. Toque em Enviar de novo.");
+      else if (nome !== "AbortError")
+        toast.error(getErrorMessage(e, "Não foi possível enviar. Use Baixar PDF."));
+    } finally {
+      setOcupado(null);
     }
   };
 
@@ -254,7 +296,7 @@ export const ResumoIAPage = () => {
         </div>
       </div>
 
-      <div className={`px-5 py-6 space-y-4 max-w-md w-full mx-auto ${revisando ? "pb-40" : ""}`}>
+      <div className={`px-5 py-6 max-w-md w-full mx-auto ${revisando ? "space-y-5 pb-40" : "space-y-4"}`}>
         {consentido === null && (
           <div className='flex justify-center py-10 text-brand-blue'>
             <Loader2 className='animate-spin' size={32} />
@@ -279,7 +321,7 @@ export const ResumoIAPage = () => {
         {consentido && disponivel && revisando && est && (
           <>
             {/* Período usado, compacto */}
-            <div className='flex items-center gap-3 bg-white rounded-3xl px-5 py-3 border border-gray-100 shadow-sm'>
+            <div className='flex items-center gap-3 bg-white rounded-3xl px-5 py-3'>
               <div className='flex-1 min-w-0'>
                 <p className='font-black text-brand-navy leading-tight'>{periodoUsado.rotulo}</p>
                 <p className='text-xs text-gray-500 font-semibold'>
@@ -299,15 +341,18 @@ export const ResumoIAPage = () => {
               </button>
             </div>
 
-            <p className='text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-2xl px-3 py-2 font-semibold'>
-              Escrito pela IA, que pode errar. <b>Toque num texto para corrigir</b> e desmarque o
-              que não quiser no PDF. As tabelas do PDF são calculadas pelo app.
+            <p className='flex items-start gap-2 px-1 text-xs text-gray-500 font-medium'>
+              <Sparkles size={14} className='shrink-0 mt-0.5 text-brand-teal' />
+              <span>
+                Escrito pela IA, que pode errar. Toque num texto para corrigir e desmarque o que não
+                quiser no PDF.
+              </span>
             </p>
 
             {/* Resumo */}
-            <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-3'>
-              <div className='flex items-center justify-between gap-2'>
-                <h2 className='font-black text-brand-navy'>Resumo do período</h2>
+            <section className='space-y-2'>
+              <div className='flex items-center justify-between gap-2 px-1'>
+                <h2 className={TITULO}>Resumo do período</h2>
                 {editando !== "resumo" && (
                   <button
                     onClick={() => abrir("resumo")}
@@ -317,27 +362,29 @@ export const ResumoIAPage = () => {
                   </button>
                 )}
               </div>
-              {editando === "resumo" ? (
-                <>
-                  <CaixaTexto
-                    valor={resumo}
-                    onChange={setResumo}
-                    maximo={1800}
-                    rotulo='Resumo do período'
-                  />
-                  <div className='flex items-center justify-between'>
-                    <span className='text-[11px] font-bold text-gray-400'>{resumo.length}/1800</span>
-                    <BotaoPronto onClick={concluir} />
-                  </div>
-                </>
-              ) : (
-                <button
-                  onClick={() => abrir("resumo")}
-                  className='block w-full text-left text-sm text-brand-navy font-medium leading-relaxed whitespace-pre-line'
-                >
-                  {resumo.trim() || <span className='text-gray-400'>Toque para escrever o resumo.</span>}
-                </button>
-              )}
+              <div className='bg-white rounded-3xl p-4 space-y-3'>
+                {editando === "resumo" ? (
+                  <>
+                    <CaixaTexto
+                      valor={resumo}
+                      onChange={setResumo}
+                      maximo={1800}
+                      rotulo='Resumo do período'
+                    />
+                    <div className='flex items-center justify-between'>
+                      <span className='text-[11px] font-bold text-gray-400'>{resumo.length}/1800</span>
+                      <BotaoPronto onClick={concluir} />
+                    </div>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => abrir("resumo")}
+                    className='block w-full text-left text-base text-brand-navy font-medium leading-relaxed whitespace-pre-line'
+                  >
+                    {resumo.trim() || <span className='text-gray-400'>Toque para escrever o resumo.</span>}
+                  </button>
+                )}
+              </div>
             </section>
 
             <ListaRevisao
@@ -375,16 +422,37 @@ export const ResumoIAPage = () => {
               No PDF: resumo, {contagem(noPdf("destaques").length, "ponto", "pontos")} e{" "}
               {contagem(noPdf("perguntas").length, "pergunta", "perguntas")}
             </p>
-            <Button onClick={baixar} isLoading={baixando} className='!mb-1'>
-              <FileDown size={20} className='mr-2' />
-              Baixar PDF
-            </Button>
+            <div className='flex gap-3'>
+              {podeEnviar && (
+                <Button
+                  variant='secondary'
+                  onClick={enviar}
+                  isLoading={ocupado === "enviar"}
+                  disabled={ocupado !== null}
+                  className='!mb-1 !px-2 !text-base !tracking-wide whitespace-nowrap'
+                >
+                  <Share2 size={20} className='mr-2' />
+                  Enviar
+                </Button>
+              )}
+              <Button
+                onClick={baixar}
+                isLoading={ocupado === "baixar"}
+                disabled={ocupado !== null}
+                className={`!mb-1 ${podeEnviar ? "!px-2 !text-base !tracking-wide whitespace-nowrap" : ""}`}
+              >
+                <FileDown size={20} className='mr-2' />
+                Baixar PDF
+              </Button>
+            </div>
           </div>
         </div>
       )}
     </div>
   );
 };
+
+const TITULO = "text-xs font-black text-brand-navy/60 uppercase tracking-widest";
 
 const contagem = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
 
@@ -460,9 +528,9 @@ const ListaRevisao = ({
 }: ListaProps) => {
   const marcados = itens.filter((i) => i.incluir).length;
   return (
-    <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-3'>
-      <div className='flex items-baseline justify-between gap-2'>
-        <h2 className='font-black text-brand-navy'>{titulo}</h2>
+    <section className='space-y-2'>
+      <div className='flex items-baseline justify-between gap-2 px-1'>
+        <h2 className={TITULO}>{titulo}</h2>
         {itens.length > 0 && (
           <span className='text-[11px] font-bold text-gray-400'>
             {marcados} de {itens.length} no PDF
@@ -471,7 +539,7 @@ const ListaRevisao = ({
       </div>
 
       {itens.length === 0 && (
-        <p className='text-sm text-gray-400 font-medium'>Nada por aqui.</p>
+        <p className='px-1 text-sm text-gray-400 font-medium'>Nada por aqui.</p>
       )}
 
       <ul className='space-y-2'>
@@ -482,7 +550,7 @@ const ListaRevisao = ({
             <li
               key={item.id}
               className={`rounded-2xl border transition-colors ${
-                aberto ? "border-transparent" : item.incluir ? "border-gray-100 bg-gray-50" : "border-dashed border-gray-200"
+                aberto ? "border-transparent bg-white p-3" : item.incluir ? "border-transparent bg-white" : "border-dashed border-gray-300"
               }`}
             >
               {aberto ? (
@@ -504,7 +572,7 @@ const ListaRevisao = ({
                   </div>
                 </div>
               ) : (
-                <div className='flex items-start gap-3 p-3'>
+                <div className='flex items-start gap-3 p-4'>
                   <button
                     role='checkbox'
                     aria-checked={item.incluir}
@@ -519,7 +587,7 @@ const ListaRevisao = ({
                   <button
                     onClick={() => setEditando(chave)}
                     aria-label={`Editar: ${item.texto}`}
-                    className={`flex-1 text-left text-sm font-medium leading-snug ${
+                    className={`flex-1 text-left text-base font-medium leading-snug ${
                       item.incluir ? "text-brand-navy" : "text-gray-400 line-through"
                     }`}
                   >
@@ -535,7 +603,7 @@ const ListaRevisao = ({
       {onAdicionar && editando === null && (
         <button
           onClick={() => onAdicionar(secao)}
-          className='flex items-center gap-1 text-sm font-black text-brand-blue-dark'
+          className='flex items-center gap-1 px-1 text-sm font-black text-brand-blue-dark'
         >
           <Plus size={16} /> Adicionar
         </button>
