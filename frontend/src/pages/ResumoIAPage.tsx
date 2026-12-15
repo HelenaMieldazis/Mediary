@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronLeft, FileDown, Loader2, Sparkles, X, Plus } from "lucide-react";
+import { Check, ChevronLeft, FileDown, Loader2, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "react-toastify";
 import { iaService, type PeriodoIA } from "../api/ia";
 import { getErrorMessage } from "../api/axios";
@@ -10,7 +10,28 @@ import { baixarBlob, dataBr, diasAtrasIso, hojeIso, horasBr } from "../features/
 import type { ResumoIA } from "../types/ia";
 
 type Atalho = "30" | "90" | "tudo" | "custom";
+const ATALHOS: { id: Atalho; label: string }[] = [
+  { id: "30", label: "30 dias" },
+  { id: "90", label: "90 dias" },
+  { id: "tudo", label: "Tudo" },
+  { id: "custom", label: "Escolher datas" },
+];
 
+/** Um ponto ou pergunta do resumo. Desmarcar tira do PDF sem apagar o texto. */
+interface Item {
+  id: number;
+  texto: string;
+  incluir: boolean;
+}
+type Secao = "destaques" | "perguntas";
+const LIMITE: Record<Secao, number> = { destaques: 6, perguntas: 5 };
+
+/**
+ * Resumo por IA para levar à consulta, em dois passos:
+ * 1. escolher o período e gerar;
+ * 2. revisar: os textos aparecem para leitura, um toque edita um de cada vez, e cada
+ *    ponto/pergunta pode sair do PDF sem ser apagado. O botão do PDF fica sempre à mão.
+ */
 export const ResumoIAPage = () => {
   const navigate = useNavigate();
   const [consentido, setConsentido] = useState<boolean | null>(null);
@@ -22,9 +43,12 @@ export const ResumoIAPage = () => {
   const [baixando, setBaixando] = useState(false);
   const [dados, setDados] = useState<ResumoIA | null>(null);
   const [resumo, setResumo] = useState("");
-  const [destaques, setDestaques] = useState<string[]>([]);
-  const [perguntas, setPerguntas] = useState<string[]>([]);
-  const [periodoUsado, setPeriodoUsado] = useState<PeriodoIA>({});
+  const [itens, setItens] = useState<Record<Secao, Item[]>>({ destaques: [], perguntas: [] });
+  const [periodoUsado, setPeriodoUsado] = useState<{ p: PeriodoIA; rotulo: string }>({ p: {}, rotulo: "" });
+  const [mudandoPeriodo, setMudandoPeriodo] = useState(false);
+  // Qual texto está aberto para edição: "resumo", "destaques-3", "perguntas-7"...
+  const [editando, setEditando] = useState<string | null>(null);
+  const proximoId = useRef(1);
 
   useEffect(() => {
     iaService
@@ -46,6 +70,19 @@ export const ResumoIAPage = () => {
     return { data_inicio: inicio || undefined, data_fim: fim || undefined };
   };
 
+  const rotuloPeriodo = () => {
+    if (atalho === "30") return "Últimos 30 dias";
+    if (atalho === "90") return "Últimos 90 dias";
+    if (atalho === "tudo") return "Todo o histórico";
+    if (inicio && fim) return `${dataBr(inicio)} a ${dataBr(fim)}`;
+    if (inicio) return `Desde ${dataBr(inicio)}`;
+    if (fim) return `Até ${dataBr(fim)}`;
+    return "Todo o histórico";
+  };
+
+  const paraItens = (lista: string[]): Item[] =>
+    lista.map((texto) => ({ id: proximoId.current++, texto, incluir: true }));
+
   const gerar = async () => {
     if (atalho === "custom" && inicio && fim && fim < inicio) {
       toast.error("A data final não pode ser anterior à inicial.");
@@ -57,9 +94,11 @@ export const ResumoIAPage = () => {
       const r = await iaService.gerarResumo(p);
       setDados(r);
       setResumo(r.resumo);
-      setDestaques(r.destaques);
-      setPerguntas(r.perguntas);
-      setPeriodoUsado(p);
+      setItens({ destaques: paraItens(r.destaques), perguntas: paraItens(r.perguntas) });
+      setPeriodoUsado({ p, rotulo: rotuloPeriodo() });
+      setMudandoPeriodo(false);
+      setEditando(null);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) {
       const resp = (e as { response?: { status?: number; data?: { codigo?: string } } }).response;
       if (resp?.status === 403 && resp.data?.codigo === "consentimento_necessario") setConsentido(false);
@@ -69,17 +108,21 @@ export const ResumoIAPage = () => {
     }
   };
 
+  const noPdf = (s: Secao) => itens[s].filter((i) => i.incluir && i.texto.trim());
+
   const baixar = async () => {
     if (!resumo.trim()) {
       toast.error("O resumo não pode ficar vazio.");
+      setEditando("resumo");
       return;
     }
+    setEditando(null);
     setBaixando(true);
     try {
-      const blob = await iaService.baixarRelatorio(periodoUsado, {
+      const blob = await iaService.baixarRelatorio(periodoUsado.p, {
         resumo: resumo.trim(),
-        destaques: destaques.map((d) => d.trim()).filter(Boolean),
-        perguntas: perguntas.map((q) => q.trim()).filter(Boolean),
+        destaques: noPdf("destaques").map((i) => i.texto.trim()),
+        perguntas: noPdf("perguntas").map((i) => i.texto.trim()),
       });
       baixarBlob(blob, `mediary_resumo_${hojeIso()}.pdf`);
       toast.success("PDF gerado!");
@@ -99,21 +142,105 @@ export const ResumoIAPage = () => {
     }
   };
 
-  const editarLista = (lista: string[], set: (v: string[]) => void, i: number, valor: string) =>
-    set(lista.map((x, j) => (j === i ? valor : x)));
+  // ── Edição dos itens ────────────────────────────────────────────────────────
+  const mudarItem = (s: Secao, id: number, mudanca: Partial<Item>) =>
+    setItens((t) => ({ ...t, [s]: t[s].map((i) => (i.id === id ? { ...i, ...mudanca } : i)) }));
+  const removerItem = (s: Secao, id: number) => {
+    setItens((t) => ({ ...t, [s]: t[s].filter((i) => i.id !== id) }));
+    setEditando(null);
+  };
+  const adicionarItem = (s: Secao) => {
+    const id = proximoId.current++;
+    setItens((t) => ({ ...t, [s]: [...t[s], { id, texto: "", incluir: true }] }));
+    setEditando(`${s}-${id}`);
+  };
+  /** Abre um texto para editar (ou fecha, com null). Item que ficou em branco some. */
+  const abrir = (chave: string | null) => {
+    setItens((t) => ({
+      destaques: t.destaques.filter((i) => i.texto.trim()),
+      perguntas: t.perguntas.filter((i) => i.texto.trim()),
+    }));
+    setEditando(chave);
+  };
+  const concluir = () => abrir(null);
 
   const est = dados?.estatisticas;
-  const chips: { id: Atalho; label: string }[] = [
-    { id: "30", label: "30 dias" },
-    { id: "90", label: "90 dias" },
-    { id: "tudo", label: "Tudo" },
-    { id: "custom", label: "Período" },
-  ];
+  const revisando = Boolean(dados && est) && !mudandoPeriodo;
+
+  const cartaoPeriodo = (
+    <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-4'>
+      {dados ? (
+        <p className='text-sm text-gray-600 font-medium'>
+          Escolha outro período e gere de novo. O resumo atual e as suas edições serão substituídos.
+        </p>
+      ) : (
+        <p className='text-sm text-gray-600 font-medium'>
+          A IA lê os sintomas que você registrou e escreve um resumo com padrões, datas e horários.
+          Você revisa e baixa em PDF para levar ao médico.
+        </p>
+      )}
+      <div className='grid grid-cols-3 gap-2'>
+        {ATALHOS.map((c) => (
+          <button
+            key={c.id}
+            onClick={() => setAtalho(c.id)}
+            aria-pressed={atalho === c.id}
+            className={`py-2.5 rounded-2xl text-sm font-black transition-colors ${
+              c.id === "custom" ? "col-span-3" : ""
+            } ${atalho === c.id ? "bg-brand-navy text-white" : "bg-gray-100 text-brand-navy"}`}
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+      {atalho === "custom" && (
+        <div className='grid grid-cols-2 gap-3'>
+          <label className='text-xs font-bold text-gray-500'>
+            De
+            <input
+              type='date'
+              value={inicio}
+              max={hojeIso()}
+              onChange={(e) => setInicio(e.target.value)}
+              className='mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 text-brand-navy'
+            />
+          </label>
+          <label className='text-xs font-bold text-gray-500'>
+            Até
+            <input
+              type='date'
+              value={fim}
+              max={hojeIso()}
+              onChange={(e) => setFim(e.target.value)}
+              className='mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 text-brand-navy'
+            />
+          </label>
+        </div>
+      )}
+      <Button onClick={gerar} isLoading={gerando} className='!mb-0'>
+        <Sparkles size={20} className='mr-2' />
+        {dados ? "Gerar de novo" : "Gerar resumo"}
+      </Button>
+      {gerando && (
+        <p className='text-xs text-gray-500 font-semibold text-center'>
+          Lendo seus registros... isso leva alguns segundos.
+        </p>
+      )}
+      {dados && !gerando && (
+        <button
+          onClick={() => setMudandoPeriodo(false)}
+          className='w-full text-sm font-black text-gray-500'
+        >
+          Cancelar
+        </button>
+      )}
+    </section>
+  );
 
   return (
     <div className='flex flex-col min-h-screen bg-gray-50'>
       <div className='bg-brand-blue pt-12 pb-10 px-6 rounded-b-[40px] shadow-sm'>
-        <div className='flex items-center relative w-full h-10'>
+        <div className='flex items-center relative w-full h-10 max-w-md mx-auto'>
           <button
             onClick={() => navigate("/")}
             aria-label='Voltar'
@@ -127,7 +254,7 @@ export const ResumoIAPage = () => {
         </div>
       </div>
 
-      <div className='px-5 py-6 space-y-5 max-w-md w-full mx-auto'>
+      <div className={`px-5 py-6 space-y-4 max-w-md w-full mx-auto ${revisando ? "pb-40" : ""}`}>
         {consentido === null && (
           <div className='flex justify-center py-10 text-brand-blue'>
             <Loader2 className='animate-spin' size={32} />
@@ -147,152 +274,272 @@ export const ResumoIAPage = () => {
           </div>
         )}
 
-        {consentido && disponivel && (
-          <>
-            <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-4'>
-              <p className='text-sm text-gray-600 font-medium'>
-                A IA lê os sintomas que você registrou e escreve um resumo com padrões, datas e horários
-                para você levar ao médico em PDF.
-              </p>
-              <div className='flex flex-wrap gap-2'>
-                {chips.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => setAtalho(c.id)}
-                    className={`px-4 py-2 rounded-full text-sm font-black transition-colors ${
-                      atalho === c.id ? "bg-brand-navy text-white" : "bg-gray-100 text-brand-navy"
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-              </div>
-              {atalho === "custom" && (
-                <div className='grid grid-cols-2 gap-3'>
-                  <label className='text-xs font-bold text-gray-500'>
-                    De
-                    <input
-                      type='date'
-                      value={inicio}
-                      max={hojeIso()}
-                      onChange={(e) => setInicio(e.target.value)}
-                      className='mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 text-brand-navy'
-                    />
-                  </label>
-                  <label className='text-xs font-bold text-gray-500'>
-                    Até
-                    <input
-                      type='date'
-                      value={fim}
-                      max={hojeIso()}
-                      onChange={(e) => setFim(e.target.value)}
-                      className='mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 text-brand-navy'
-                    />
-                  </label>
-                </div>
-              )}
-              <Button onClick={gerar} isLoading={gerando} className='!mb-0'>
-                <Sparkles size={20} className='mr-2' />
-                Gerar resumo
-              </Button>
-            </section>
+        {consentido && disponivel && !revisando && cartaoPeriodo}
 
-            {dados && est && (
-              <>
-                <div className='grid grid-cols-3 gap-3'>
-                  <Card titulo='Registros' valor={String(est.total)} />
-                  <Card titulo='Dias' valor={String(est.dias_com_sintoma)} />
-                  <Card titulo='Mais comum' valor={est.por_tipo[0]?.rotulo.split(" — ")[0] ?? "-"} pequeno />
-                </div>
-                <p className='text-xs text-gray-500 font-semibold text-center'>
-                  {dataBr(est.primeiro_registro)} a {dataBr(est.ultimo_registro)}
+        {consentido && disponivel && revisando && est && (
+          <>
+            {/* Período usado, compacto */}
+            <div className='flex items-center gap-3 bg-white rounded-3xl px-5 py-3 border border-gray-100 shadow-sm'>
+              <div className='flex-1 min-w-0'>
+                <p className='font-black text-brand-navy leading-tight'>{periodoUsado.rotulo}</p>
+                <p className='text-xs text-gray-500 font-semibold'>
+                  {est.total} {est.total === 1 ? "registro" : "registros"} em {est.dias_com_sintoma}{" "}
+                  {est.dias_com_sintoma === 1 ? "dia" : "dias"}
                   {est.duracao ? ` · duração média ${horasBr(est.duracao.media_horas)}` : ""}
                 </p>
+              </div>
+              <button
+                onClick={() => {
+                  setEditando(null);
+                  setMudandoPeriodo(true);
+                }}
+                className='shrink-0 rounded-full bg-gray-100 px-4 py-2 text-xs font-black uppercase tracking-wider text-brand-navy active:scale-95'
+              >
+                Mudar
+              </button>
+            </div>
 
-                <div className='bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl p-3 text-xs font-semibold'>
-                  Texto gerado por IA. Revise e edite antes de levar ao médico: a IA pode errar. Os números
-                  do PDF (tabelas) são calculados pelo app, não pela IA.
-                </div>
+            <p className='text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-2xl px-3 py-2 font-semibold'>
+              Escrito pela IA, que pode errar. <b>Toque num texto para corrigir</b> e desmarque o
+              que não quiser no PDF. As tabelas do PDF são calculadas pelo app.
+            </p>
 
-                <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-2'>
-                  <h2 className='font-black text-brand-navy'>Resumo do período</h2>
-                  <textarea
-                    value={resumo}
-                    onChange={(e) => setResumo(e.target.value)}
-                    maxLength={1800}
-                    rows={7}
-                    className='w-full rounded-2xl border border-gray-200 bg-gray-50 p-3 text-sm text-brand-navy font-medium focus:outline-none focus:border-brand-blue'
+            {/* Resumo */}
+            <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-3'>
+              <div className='flex items-center justify-between gap-2'>
+                <h2 className='font-black text-brand-navy'>Resumo do período</h2>
+                {editando !== "resumo" && (
+                  <button
+                    onClick={() => abrir("resumo")}
+                    className='flex items-center gap-1 text-xs font-black uppercase tracking-wider text-brand-blue-dark'
+                  >
+                    <Pencil size={14} /> Editar
+                  </button>
+                )}
+              </div>
+              {editando === "resumo" ? (
+                <>
+                  <CaixaTexto
+                    valor={resumo}
+                    onChange={setResumo}
+                    maximo={1800}
+                    rotulo='Resumo do período'
                   />
-                </section>
+                  <div className='flex items-center justify-between'>
+                    <span className='text-[11px] font-bold text-gray-400'>{resumo.length}/1800</span>
+                    <BotaoPronto onClick={concluir} />
+                  </div>
+                </>
+              ) : (
+                <button
+                  onClick={() => abrir("resumo")}
+                  className='block w-full text-left text-sm text-brand-navy font-medium leading-relaxed whitespace-pre-line'
+                >
+                  {resumo.trim() || <span className='text-gray-400'>Toque para escrever o resumo.</span>}
+                </button>
+              )}
+            </section>
 
-                <Lista
-                  titulo='Pontos observados'
-                  itens={destaques}
-                  onChange={(i, v) => editarLista(destaques, setDestaques, i, v)}
-                  onRemover={(i) => setDestaques(destaques.filter((_, j) => j !== i))}
-                  onAdicionar={destaques.length < 6 ? () => setDestaques([...destaques, ""]) : undefined}
-                />
-                <Lista
-                  titulo='Perguntas para levar à consulta'
-                  itens={perguntas}
-                  onChange={(i, v) => editarLista(perguntas, setPerguntas, i, v)}
-                  onRemover={(i) => setPerguntas(perguntas.filter((_, j) => j !== i))}
-                  onAdicionar={perguntas.length < 5 ? () => setPerguntas([...perguntas, ""]) : undefined}
-                />
-
-                <Button onClick={baixar} isLoading={baixando}>
-                  <FileDown size={20} className='mr-2' />
-                  Baixar PDF
-                </Button>
-              </>
-            )}
+            <ListaRevisao
+              secao='destaques'
+              titulo='Pontos observados'
+              itens={itens.destaques}
+              editando={editando}
+              setEditando={abrir}
+              onMudar={mudarItem}
+              onRemover={removerItem}
+              onAdicionar={itens.destaques.length < LIMITE.destaques ? adicionarItem : undefined}
+              onConcluir={concluir}
+            />
+            <ListaRevisao
+              secao='perguntas'
+              titulo='Perguntas para o médico'
+              itens={itens.perguntas}
+              editando={editando}
+              setEditando={abrir}
+              onMudar={mudarItem}
+              onRemover={removerItem}
+              onAdicionar={itens.perguntas.length < LIMITE.perguntas ? adicionarItem : undefined}
+              onConcluir={concluir}
+            />
           </>
         )}
+
       </div>
+
+      {/* Barra fixa: o PDF fica sempre à mão (some enquanto um texto está sendo editado). */}
+      {consentido && disponivel && revisando && editando === null && (
+        <div className='fixed inset-x-0 bottom-0 z-30 bg-white/95 backdrop-blur border-t border-gray-100 px-5 pt-3 pb-[max(env(safe-area-inset-bottom),0.75rem)]'>
+          <div className='max-w-md mx-auto'>
+            <p className='text-[11px] font-bold text-gray-500 text-center mb-2'>
+              No PDF: resumo, {contagem(noPdf("destaques").length, "ponto", "pontos")} e{" "}
+              {contagem(noPdf("perguntas").length, "pergunta", "perguntas")}
+            </p>
+            <Button onClick={baixar} isLoading={baixando} className='!mb-1'>
+              <FileDown size={20} className='mr-2' />
+              Baixar PDF
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
 
-const Card = ({ titulo, valor, pequeno }: { titulo: string; valor: string; pequeno?: boolean }) => (
-  <div className='bg-white rounded-2xl border border-gray-100 shadow-sm p-3 text-center'>
-    <div className='text-[10px] uppercase font-black tracking-widest text-gray-400'>{titulo}</div>
-    <div className={`font-black text-brand-navy mt-1 ${pequeno ? "text-sm leading-tight" : "text-2xl"}`}>{valor}</div>
-  </div>
+const contagem = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
+
+const BotaoPronto = ({ onClick }: { onClick: () => void }) => (
+  <button
+    onClick={onClick}
+    className='flex items-center gap-1 rounded-full bg-brand-navy px-4 py-2 text-xs font-black uppercase tracking-wider text-white active:scale-95'
+  >
+    <Check size={14} strokeWidth={3} /> Pronto
+  </button>
 );
+
+/** Caixa de texto que cresce com o conteúdo (sem rolagem dentro dela). */
+const CaixaTexto = ({
+  valor,
+  onChange,
+  maximo,
+  rotulo,
+}: {
+  valor: string;
+  onChange: (v: string) => void;
+  maximo: number;
+  rotulo: string;
+}) => {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  }, [valor]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  return (
+    <textarea
+      ref={ref}
+      value={valor}
+      aria-label={rotulo}
+      onChange={(e) => onChange(e.target.value)}
+      maxLength={maximo}
+      rows={2}
+      className='w-full resize-none overflow-hidden rounded-2xl border-2 border-brand-blue bg-white p-3 text-sm text-brand-navy font-medium leading-relaxed focus:outline-none'
+    />
+  );
+};
 
 interface ListaProps {
+  secao: Secao;
   titulo: string;
-  itens: string[];
-  onChange: (i: number, v: string) => void;
-  onRemover: (i: number) => void;
-  onAdicionar?: () => void;
+  itens: Item[];
+  editando: string | null;
+  setEditando: (v: string | null) => void;
+  onMudar: (s: Secao, id: number, mudanca: Partial<Item>) => void;
+  onRemover: (s: Secao, id: number) => void;
+  onAdicionar?: (s: Secao) => void;
+  onConcluir: () => void;
 }
 
-const Lista = ({ titulo, itens, onChange, onRemover, onAdicionar }: ListaProps) => (
-  <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-3'>
-    <h2 className='font-black text-brand-navy'>{titulo}</h2>
-    {itens.map((item, i) => (
-      <div key={i} className='flex items-start gap-2'>
-        <textarea
-          value={item}
-          onChange={(e) => onChange(i, e.target.value)}
-          maxLength={220}
-          rows={2}
-          className='flex-1 rounded-2xl border border-gray-200 bg-gray-50 p-3 text-sm text-brand-navy font-medium focus:outline-none focus:border-brand-blue resize-none'
-        />
-        <button
-          onClick={() => onRemover(i)}
-          aria-label='Remover'
-          className='w-8 h-8 mt-1 shrink-0 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center active:scale-90'
-        >
-          <X size={16} />
-        </button>
+const ListaRevisao = ({
+  secao,
+  titulo,
+  itens,
+  editando,
+  setEditando,
+  onMudar,
+  onRemover,
+  onAdicionar,
+  onConcluir,
+}: ListaProps) => {
+  const marcados = itens.filter((i) => i.incluir).length;
+  return (
+    <section className='bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-3'>
+      <div className='flex items-baseline justify-between gap-2'>
+        <h2 className='font-black text-brand-navy'>{titulo}</h2>
+        {itens.length > 0 && (
+          <span className='text-[11px] font-bold text-gray-400'>
+            {marcados} de {itens.length} no PDF
+          </span>
+        )}
       </div>
-    ))}
-    {onAdicionar && (
-      <button onClick={onAdicionar} className='flex items-center gap-1 text-sm font-black text-brand-blue-dark'>
-        <Plus size={16} /> Adicionar
-      </button>
-    )}
-  </section>
-);
+
+      {itens.length === 0 && (
+        <p className='text-sm text-gray-400 font-medium'>Nada por aqui.</p>
+      )}
+
+      <ul className='space-y-2'>
+        {itens.map((item, n) => {
+          const chave = `${secao}-${item.id}`;
+          const aberto = editando === chave;
+          return (
+            <li
+              key={item.id}
+              className={`rounded-2xl border transition-colors ${
+                aberto ? "border-transparent" : item.incluir ? "border-gray-100 bg-gray-50" : "border-dashed border-gray-200"
+              }`}
+            >
+              {aberto ? (
+                <div className='space-y-2'>
+                  <CaixaTexto
+                    valor={item.texto}
+                    onChange={(v) => onMudar(secao, item.id, { texto: v })}
+                    maximo={220}
+                    rotulo={`${titulo}, item ${n + 1}`}
+                  />
+                  <div className='flex items-center justify-between'>
+                    <button
+                      onClick={() => onRemover(secao, item.id)}
+                      className='flex items-center gap-1 text-xs font-black uppercase tracking-wider text-brand-danger'
+                    >
+                      <Trash2 size={14} /> Apagar
+                    </button>
+                    <BotaoPronto onClick={onConcluir} />
+                  </div>
+                </div>
+              ) : (
+                <div className='flex items-start gap-3 p-3'>
+                  <button
+                    role='checkbox'
+                    aria-checked={item.incluir}
+                    aria-label={`Incluir no PDF: ${item.texto}`}
+                    onClick={() => onMudar(secao, item.id, { incluir: !item.incluir })}
+                    className={`mt-0.5 w-6 h-6 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
+                      item.incluir ? "bg-brand-teal text-white" : "bg-white border-2 border-gray-300 text-transparent"
+                    }`}
+                  >
+                    <Check size={16} strokeWidth={3} />
+                  </button>
+                  <button
+                    onClick={() => setEditando(chave)}
+                    aria-label={`Editar: ${item.texto}`}
+                    className={`flex-1 text-left text-sm font-medium leading-snug ${
+                      item.incluir ? "text-brand-navy" : "text-gray-400 line-through"
+                    }`}
+                  >
+                    {item.texto}
+                  </button>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      {onAdicionar && editando === null && (
+        <button
+          onClick={() => onAdicionar(secao)}
+          className='flex items-center gap-1 text-sm font-black text-brand-blue-dark'
+        >
+          <Plus size={16} /> Adicionar
+        </button>
+      )}
+    </section>
+  );
+};
