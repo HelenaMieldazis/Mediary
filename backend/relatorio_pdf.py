@@ -172,8 +172,41 @@ def _secao_resumo_ia(ia, est):
     return blocos
 
 
-def gerar_pdf_relatorio(usuario, sintomas, data_inicio=None, data_fim=None, ia=None):
-    """PDF de um único paciente. 'ia' (opcional) = {resumo, destaques, perguntas, estatisticas}."""
+def _hora(valor):
+    """horario do banco: TIME (timedelta), 'HH:MM' ou 'HH:MM:SS' -> 'HH:MM'."""
+    if hasattr(valor, "total_seconds"):
+        minutos = int(valor.total_seconds()) // 60
+        return f"{minutos // 60:02d}:{minutos % 60:02d}"
+    return str(valor or "")[:5] or "-"
+
+
+def _secao_remedios(remedios, est):
+    """Tabela das doses tomadas no período (registradas pelo próprio paciente)."""
+    blocos = [Paragraph("Remédios tomados", est["secao"])]
+    if not remedios:
+        blocos.append(Paragraph("Nenhum remédio registrado como tomado no período.", est["texto"]))
+        return blocos
+    linhas = [["Data", "Hora", "Remédio", "Dose", "Tipo"]]
+    for r in remedios:
+        dia = r["data"].strftime("%d/%m/%Y") if hasattr(r["data"], "strftime") else _br(str(r["data"]))
+        nome = r["nome"] + (f" {r['concentracao']}" if r.get("concentracao") else "")
+        if r.get("observacao"):
+            nome += f" ({r['observacao']})"
+        tipo = "Tratamento" if r.get("uso") == "agendado" else "Dose única"
+        linhas.append([dia, _hora(r["horario"]), Paragraph(_p(nome), est["celula"]),
+                       Paragraph(_p(r["dose"] or "-"), est["celula"]), tipo])
+    blocos.append(_tabela(linhas, [2.4 * cm, 1.6 * cm, 6.4 * cm, 3.2 * cm, 2.6 * cm]))
+    blocos.append(Spacer(1, 8))
+    blocos.append(Paragraph(f"Total de doses tomadas: {len(remedios)}", est["texto"]))
+    blocos.append(Paragraph(
+        "Doses informadas pelo paciente no aplicativo. Não indicam prescrição nem orientação de uso.",
+        est["nota"]))
+    return blocos
+
+
+def gerar_pdf_relatorio(usuario, sintomas, data_inicio=None, data_fim=None, ia=None, remedios=None):
+    """PDF de um único paciente. 'ia' (opcional) = {resumo, destaques, perguntas, estatisticas}.
+    'remedios' (opcional) = doses tomadas no período; None = sem a seção de remédios."""
     buffer = BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=2 * cm, bottomMargin=2 * cm,
                             leftMargin=1.8 * cm, rightMargin=1.8 * cm,
@@ -181,7 +214,7 @@ def gerar_pdf_relatorio(usuario, sintomas, data_inicio=None, data_fim=None, ia=N
     est = _estilos()
 
     el = [
-        Paragraph("Mediary — Relatório de Sintomas", est["titulo"]),
+        Paragraph("Mediary — Relatório de Sintomas" + (" e Remédios" if remedios else ""), est["titulo"]),
         Paragraph("Documento gerado para acompanhamento médico", est["subtitulo"]),
         Paragraph(f"<b>Paciente:</b> {_p(usuario['nome'])}", est["rotulo"]),
         Paragraph(f"<b>E-mail:</b> {_p(usuario['email'])}", est["rotulo"]),
@@ -211,6 +244,9 @@ def gerar_pdf_relatorio(usuario, sintomas, data_inicio=None, data_fim=None, ia=N
         el.append(_tabela(linhas, [2.8 * cm, 2.8 * cm, 2.6 * cm, 2.6 * cm, 5.4 * cm]))
         el.append(Spacer(1, 12))
         el.append(Paragraph(f"Total de registros: {len(sintomas)}", est["texto"]))
+
+    if remedios is not None:
+        el += _secao_remedios(remedios, est)
 
     el.append(Spacer(1, 24))
     el.append(Paragraph(

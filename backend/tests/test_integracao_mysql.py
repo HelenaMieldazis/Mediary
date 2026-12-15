@@ -369,6 +369,23 @@ class IntegracaoMySQL(unittest.TestCase):
         ontem = dia - timedelta(days=1)
         self.assertEqual(mediary.reservar_uso_ia(uid, "concorrencia", 1, dia=ontem), ontem)
 
+    def test_consentimento_antigo_precisa_ser_aceito_de_novo(self):
+        h, uid = self._novo_usuario("Vera Versão", "vera.versao@exemplo.com")
+        self._sintoma(h, tipo="TOSSE", descricao=None, inicio=_txt(_dt(2, 9)), fim=None)
+        self.client.post("/api/ia/consentimento", json={"aceito": True}, headers=h)
+        self.assertTrue(self.client.get("/api/ia/status", headers=h).get_json()["consentido"])
+        # Aceite feito no texto antigo (sem versão): vale como não consentido.
+        self._sql("UPDATE Usuarios SET ia_consentimento_versao = NULL WHERE id = %s", (uid,))
+        self.assertFalse(self.client.get("/api/ia/status", headers=h).get_json()["consentido"])
+        self.assertEqual(self.client.post("/api/ia/resumo", json={}, headers=h).status_code, 403)
+        self.client.post("/api/ia/consentimento", json={"aceito": True}, headers=h)
+        self.assertEqual(self._sql("SELECT ia_consentimento_versao FROM Usuarios WHERE id = %s", (uid,))[0][0],
+                         mediary.VERSAO_CONSENTIMENTO_IA)
+        # Revogar limpa a data e a versão.
+        self.client.post("/api/ia/consentimento", json={"aceito": False}, headers=h)
+        self.assertEqual(self._sql("SELECT ia_consentimento_em, ia_consentimento_versao FROM Usuarios WHERE id = %s",
+                                   (uid,))[0], (None, None))
+
     def test_ia_resumo_e_pdf(self):
         ha, uid = self._novo_usuario("Helena Privada", "helena.resumo@exemplo.com")
         hb, _ = self._novo_usuario("Igor", "igor.resumo@exemplo.com")
@@ -377,6 +394,12 @@ class IntegracaoMySQL(unittest.TestCase):
         self._sintoma(ha, tipo="NAUSEA", inicio=_txt(_dt(6, 20)))
         self._sintoma(hb, tipo="TOSSE", descricao="DADO_DO_IGOR", inicio=_txt(_dt(6, 9)))
         self.client.post("/api/ia/consentimento", json={"aceito": True}, headers=ha)
+        hoje = mediary._hoje_local()
+        for h, nome in ((ha, "Paracetamol"), (hb, "REMEDIO_DO_IGOR")):
+            r = self.client.post("/api/medicamentos", headers=h, json={
+                "nome": nome, "concentracao": "750 mg", "dose": "1 comprimido", "uso": "dose_unica",
+                "quando_tomou": {"data": hoje.isoformat(), "horario": "09:10"}})
+            self.assertEqual(r.status_code, 201, r.get_json())
 
         self.fake.responder_json({"resumo": "O paciente registrou 2 sintomas no período.",
                                   "destaques": ["Dor de cabeça com 2 h de duração."],
@@ -388,9 +411,12 @@ class IntegracaoMySQL(unittest.TestCase):
         body = self.fake.requisicoes[-1]["body"]
         self.assertEqual((body["model"], body["output_config"]["effort"]), ("claude-sonnet-5-5", "medium"))
         bruto = str(body)
-        for proibido in ("Helena", "helena.resumo@exemplo.com", "DADO_DO_IGOR"):
+        for proibido in ("Helena", "helena.resumo@exemplo.com", "DADO_DO_IGOR", "REMEDIO_DO_IGOR"):
             self.assertNotIn(proibido, bruto)
         self.assertIn("tomei dipirona", bruto)
+        # As doses de remédio do próprio paciente vão como dados, com as contas do app.
+        self.assertIn(f"{hoje.isoformat()} 09:10 | Paracetamol 750 mg | dose 1 comprimido | dose única", bruto)
+        self.assertIn("total_doses", bruto)
 
         # Resposta cortada (max_tokens) vira 422 e devolve a cota.
         self.fake.responder_json({"resumo": "x", "destaques": [], "perguntas": []}, stop_reason="max_tokens")
@@ -738,6 +764,49 @@ class IntegracaoMySQL(unittest.TestCase):
                            json={"data": hoje.isoformat(), "horario": "15:00"}, headers=ha)
         self.assertEqual(self.client.get(f"/api/medicamentos/{trat['id']}", headers=ha).status_code, 200)
         self.assertEqual(self.client.get(f"/api/medicamentos/{ontem_unica['id']}", headers=ha).status_code, 200)
+
+    def test_remedios_tomados_no_pdf(self):
+        ha, _ = self._novo_usuario("Paula Pdf", "paula.remedio.pdf@exemplo.com")
+        hb, _ = self._novo_usuario("Otávio", "otavio.remedio.pdf@exemplo.com")
+        hoje = mediary._hoje_local()
+        ontem = hoje - timedelta(days=1)
+        self._sintoma(ha, tipo="DOR", subtipo="CABEÇA", descricao=None, inicio=_txt(_dt(1, 18)), fim=None)
+        trat = self._remedio(ha, nome="Losartana", concentracao="50 mg", horarios=["08:00", "20:00"],
+                             data_inicio=(hoje - timedelta(days=60)).isoformat())
+        url = f"/api/medicamentos/{trat['id']}/tomadas"
+        self.client.post(url, json={"data": ontem.isoformat(), "horario": "08:00", "status": "tomado"}, headers=ha)
+        self.client.post(url, json={"data": ontem.isoformat(), "horario": "20:00", "status": "pulado"}, headers=ha)
+        antiga = (hoje - timedelta(days=40)).isoformat()
+        self.client.post(url, json={"data": antiga, "horario": "08:00", "status": "tomado"}, headers=ha)
+        self._remedio(ha, nome="Dipirona <b>gotas</b> & cia", dose="40 gotas", uso="dose_unica",
+                      quando_tomou={"data": hoje.isoformat(), "horario": "07:15"})
+        self._remedio(hb, nome="REMEDIO_DO_OTAVIO", uso="dose_unica",
+                      quando_tomou={"data": hoje.isoformat(), "horario": "09:00"})
+
+        periodo = {"data_inicio": (hoje - timedelta(days=30)).isoformat(), "data_fim": hoje.isoformat()}
+        r = self.client.post("/api/ia/relatorio/pdf", headers=ha, json={**periodo, "resumo": "Resumo revisado."})
+        self.assertEqual(r.status_code, 200)
+        r2 = self.client.get("/api/sintomas/relatorio/pdf", headers=ha, query_string=periodo)
+        self.assertEqual(r2.status_code, 200)
+        for dados in (r.data, r2.data):
+            texto = _texto_pdf(dados)
+            if texto is None:
+                continue
+            self.assertIn("Remédios tomados", texto)
+            self.assertIn("Losartana 50 mg", texto)
+            self.assertIn("Dipirona <b>gotas</b> & cia", texto)
+            self.assertIn("07:15", texto)
+            self.assertIn("Dose única", texto)
+            # Só as doses tomadas e no período: a pulada e a de 40 dias atrás ficam de fora.
+            self.assertIn("Total de doses tomadas: 2", texto)
+            self.assertNotIn("REMEDIO_DO_OTAVIO", texto)
+
+        # Sem doses no período, o PDF avisa.
+        r = self.client.post("/api/ia/relatorio/pdf", headers=hb, json={
+            "data_inicio": "2020-01-01", "data_fim": "2020-01-31", "resumo": "Nada."})
+        texto = _texto_pdf(r.data)
+        if texto is not None:
+            self.assertIn("Nenhum remédio registrado como tomado no período.", texto)
 
     def test_migracao_colunas_novas_dos_remedios(self):
         """Banco já em produção (sem uso/cor/observacao): o init_db acrescenta as colunas

@@ -251,6 +251,9 @@ def init_db():
         # ── IA ──
         # Consentimento do usuário para enviar os dados ao serviço de IA (NULL = não consentiu).
         _adicionar_coluna(cursor, "Usuarios", "ia_consentimento_em", "DATETIME NULL")
+        # Versão do texto de consentimento aceito. Quando o que vai para a IA muda, a versão
+        # sobe e a pessoa precisa aceitar de novo (NULL = aceitou uma versão antiga).
+        _adicionar_coluna(cursor, "Usuarios", "ia_consentimento_versao", "SMALLINT NULL AFTER ia_consentimento_em")
         # Contador diário de uso da IA por usuário (limita custo e abuso). Não guarda conteúdo.
         cursor.execute(f"""
             CREATE TABLE IF NOT EXISTS IaUso (
@@ -998,6 +1001,30 @@ def buscar_sintomas_usuario(uid, data_inicio=None, data_fim=None, limite=5000):
         conn.close()
 
 
+def buscar_remedios_tomados(uid, data_inicio=None, data_fim=None, limite=3000):
+    """Doses marcadas como tomadas no período (para o PDF), em ordem cronológica.
+    Só do próprio usuário; doses puladas não entram."""
+    conn = get_db()
+    try:
+        cursor = conn.cursor(DictCursor)
+        query = """SELECT t.data, t.horario, t.observacao, m.nome, m.concentracao, m.dose, m.uso
+                   FROM TomadaMedicamento t JOIN Medicamentos m ON m.id = t.medicamento_id
+                   WHERE m.usuario_id = %s AND t.status = 'tomado'"""
+        params = [uid]
+        if data_inicio:
+            query += " AND t.data >= %s"
+            params.append(data_inicio)
+        if data_fim:
+            query += " AND t.data <= %s"
+            params.append(data_fim)
+        query += " ORDER BY t.data, t.horario LIMIT %s"
+        params.append(limite)
+        cursor.execute(query, tuple(params))
+        return cursor.fetchall()
+    finally:
+        conn.close()
+
+
 def _enviar_pdf(buffer):
     nome_arquivo = f"mediary_relatorio_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
     return send_file(buffer, mimetype="application/pdf", as_attachment=True, download_name=nome_arquivo)
@@ -1023,6 +1050,7 @@ def api_relatorio_pdf():
 
     try:
         usuario, sintomas = buscar_sintomas_usuario(uid, data_inicio, data_fim)
+        remedios = buscar_remedios_tomados(uid, data_inicio, data_fim)
     except Exception as e:
         log_erro("api_relatorio_pdf (consulta)", e)
         return jsonify({"error": MSG_ERRO_BANCO}), 500
@@ -1032,7 +1060,7 @@ def api_relatorio_pdf():
     try:
         pdf = gerar_pdf_relatorio(usuario, sintomas,
                                   data_inicio.isoformat() if data_inicio else None,
-                                  data_fim.isoformat() if data_fim else None)
+                                  data_fim.isoformat() if data_fim else None, remedios=remedios)
     except Exception as e:
         log_erro("api_relatorio_pdf (geração do PDF)", e)
         return jsonify({"error": "Não foi possível gerar o relatório em PDF no momento."}), 500
@@ -1048,13 +1076,19 @@ def _limite_ia(nome_env, padrao):
         return padrao
 
 
+# Sobe quando o texto do consentimento muda o que é enviado à IA.
+# 2 = o resumo para a consulta passa a enviar também os remédios tomados.
+VERSAO_CONSENTIMENTO_IA = 2
+
+
 def usuario_consentiu_ia(uid):
     conn = get_db()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT ia_consentimento_em FROM Usuarios WHERE id = %s", (uid,))
+        cursor.execute("SELECT ia_consentimento_em, ia_consentimento_versao FROM Usuarios WHERE id = %s",
+                       (uid,))
         row = cursor.fetchone()
-        return bool(row and row[0])
+        return bool(row and row[0] and (row[1] or 0) >= VERSAO_CONSENTIMENTO_IA)
     finally:
         conn.close()
 
@@ -1149,8 +1183,10 @@ def api_ia_consentimento():
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute(
-            "UPDATE Usuarios SET ia_consentimento_em = IF(%s, CURRENT_TIMESTAMP, NULL) WHERE id = %s",
-            (aceito, request.current_user["usuario_id"]))
+            """UPDATE Usuarios SET ia_consentimento_em = IF(%s, CURRENT_TIMESTAMP, NULL),
+                                   ia_consentimento_versao = IF(%s, %s, NULL)
+               WHERE id = %s""",
+            (aceito, aceito, VERSAO_CONSENTIMENTO_IA, request.current_user["usuario_id"]))
         conn.commit()
         conn.close()
         return jsonify({"consentido": aceito})
@@ -1218,6 +1254,7 @@ def api_ia_resumo():
 
     try:
         usuario, sintomas = buscar_sintomas_usuario(uid, data_inicio, data_fim)
+        remedios = buscar_remedios_tomados(uid, data_inicio, data_fim)
     except Exception as e:
         log_erro("api_ia_resumo (consulta)", e)
         return jsonify({"error": MSG_ERRO_BANCO}), 500
@@ -1236,11 +1273,12 @@ def api_ia_resumo():
         return bloqueio
 
     try:
-        # Só os registros do paciente: nome e e-mail nunca saem do servidor.
+        # Só os registros do paciente (sintomas e doses de remédio): nome e e-mail nunca saem do servidor.
         resumo = ia_service.gerar_resumo(
             sintomas,
             data_inicio.isoformat() if data_inicio else None,
-            data_fim.isoformat() if data_fim else None)
+            data_fim.isoformat() if data_fim else None,
+            remedios=remedios)
     except ia_service.IAIndisponivel:
         liberar_uso_ia(uid, "resumo", dia_reservado)
         return jsonify({"error": "O assistente de IA está indisponível agora. Tente de novo em instantes."}), 503
@@ -1282,6 +1320,7 @@ def api_ia_relatorio_pdf():
 
     try:
         usuario, sintomas = buscar_sintomas_usuario(uid, data_inicio, data_fim)
+        remedios = buscar_remedios_tomados(uid, data_inicio, data_fim)
     except Exception as e:
         log_erro("api_ia_relatorio_pdf (consulta)", e)
         return jsonify({"error": MSG_ERRO_BANCO}), 500
@@ -1297,7 +1336,8 @@ def api_ia_relatorio_pdf():
     try:
         pdf = gerar_pdf_relatorio(usuario, sintomas,
                                   data_inicio.isoformat() if data_inicio else None,
-                                  data_fim.isoformat() if data_fim else None, ia=ia)
+                                  data_fim.isoformat() if data_fim else None, ia=ia,
+                                  remedios=remedios)
     except Exception as e:
         log_erro("api_ia_relatorio_pdf (geração do PDF)", e)
         return jsonify({"error": "Não foi possível gerar o relatório em PDF no momento."}), 500
