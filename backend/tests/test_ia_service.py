@@ -154,6 +154,7 @@ class InterpretarMensagem(unittest.TestCase):
                        msg="tive dor de cabeça ontem à noite, o que eu tenho?")
         self.assertEqual(r["aviso"], ia.MSG_SEM_DIAGNOSTICO)
         self.assertIn("médico especialista", r["aviso"])
+        self.assertIn("sintomas e medicamentos", r["aviso"])
         self.assertEqual(r["status"], "completo")  # o registro continua normal
         self.assertEqual(r["pergunta"], "")  # o texto do modelo não chega ao paciente
 
@@ -189,6 +190,7 @@ class InterpretarMensagem(unittest.TestCase):
         self.assertIn("neutro", p)
         self.assertNotIn("simpática", p)
         self.assertIn("pedido_diagnostico", p)
+        self.assertIn("medo", p)  # medo de ser alguma doença também dispara o aviso
         self.assertIn("pedido_diagnostico", ia._schema_interpretacao()["required"])
 
     def test_modelo_nao_consegue_forcar_saida_fora_do_schema(self):
