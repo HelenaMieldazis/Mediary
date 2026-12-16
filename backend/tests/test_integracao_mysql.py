@@ -265,7 +265,7 @@ class IntegracaoMySQL(unittest.TestCase):
         d = _dt(1, 20)
         base = {"tipo": "DOR", "subtipo": "CABEÇA", "outro_descricao": "", "inicio_data": d.strftime("%Y-%m-%d"),
                 "inicio_hora": "20:00", "fim_data": "", "fim_hora": "", "observacao": "forte",
-                "urgencia": False, "pergunta": ""}
+                "urgencia": False, "pedido_diagnostico": False, "pergunta": ""}
         base.update(extra)
         return base
 

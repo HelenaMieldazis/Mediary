@@ -24,6 +24,8 @@ export interface InterpretacaoIA {
   rascunho: RascunhoIA;
   pergunta: string;
   alerta: string | null;
+  /** Aviso fixo quando o paciente pede diagnóstico: a IA só registra sintomas. */
+  aviso: string | null;
   sintoma: SintomaProntoIA | null;
 }
 
