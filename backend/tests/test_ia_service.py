@@ -13,7 +13,7 @@ AGORA = datetime(2026, 11, 16, 19, 30)  # segunda-feira
 def completo(**extra):
     base = {"tipo": "DOR", "subtipo": "CABEÇA", "outro_descricao": "", "inicio_data": "2026-11-15",
             "inicio_hora": "20:00", "fim_data": "", "fim_hora": "", "observacao": "",
-            "urgencia": False, "pergunta": ""}
+            "urgencia": False, "pedido_diagnostico": False, "pergunta": ""}
     base.update(extra)
     return base
 
@@ -145,6 +145,53 @@ class InterpretarMensagem(unittest.TestCase):
         r = self.rodar(completo(urgencia=True))
         self.assertEqual(r["alerta"], ia.MSG_URGENCIA)
         self.assertEqual(r["status"], "completo")  # o registro continua normal
+
+    def test_sem_pedido_de_diagnostico_nao_tem_aviso(self):
+        self.assertIsNone(self.rodar(completo())["aviso"])
+
+    def test_pedido_de_diagnostico_mostra_aviso_fixo(self):
+        r = self.rodar(completo(pedido_diagnostico=True, pergunta="Você tem um tumor."),
+                       msg="tive dor de cabeça ontem à noite, o que eu tenho?")
+        self.assertEqual(r["aviso"], ia.MSG_SEM_DIAGNOSTICO)
+        self.assertIn("médico especialista", r["aviso"])
+        self.assertIn("sintomas e medicamentos", r["aviso"])
+        self.assertEqual(r["status"], "completo")  # o registro continua normal
+        self.assertEqual(r["pergunta"], "")  # o texto do modelo não chega ao paciente
+
+    def test_pedido_de_diagnostico_sem_sintoma_continua_perguntando(self):
+        vazio = {k: "" for k in completo()} | {"urgencia": False, "pedido_diagnostico": True,
+                                               "pergunta": "O que você sentiu?"}
+        r = self.rodar(vazio, msg="o que eu tenho?")
+        self.assertEqual(r["status"], "incompleto")
+        self.assertEqual(r["aviso"], ia.MSG_SEM_DIAGNOSTICO)
+        self.assertEqual(r["pergunta"], "O que você sentiu?")
+
+    def test_pergunta_sem_emocao(self):
+        r = self.rodar(completo(inicio_hora="", pergunta="Que legal que você está registrando! A que horas começou?"))
+        self.assertEqual(r["pergunta"], "A que horas começou?")
+
+    def test_pergunta_so_com_interjeicao_usa_padrao(self):
+        r = self.rodar(completo(inicio_hora="", pergunta="Que bom!"))
+        self.assertEqual(r["pergunta"], ia._PERGUNTA_PADRAO["inicio_hora"])
+
+    def test_filtro_de_emocao(self):
+        casos = {
+            "Ótimo! Perfeito. Em que dia começou?": "Em que dia começou?",
+            "Entendi, onde dói?": "Onde dói?",
+            "Sinto muito pela dor. Onde é a dor?": "Onde é a dor?",
+            "Onde é a dor!": "Onde é a dor.",
+            "Em que dia começou?": "Em que dia começou?",
+        }
+        for entrada, esperado in casos.items():
+            self.assertEqual(ia._sem_emocao(entrada), esperado, entrada)
+
+    def test_prompt_pede_tom_neutro_e_nao_diagnostica(self):
+        p = ia._SYSTEM_INTERPRETACAO
+        self.assertIn("neutro", p)
+        self.assertNotIn("simpática", p)
+        self.assertIn("pedido_diagnostico", p)
+        self.assertIn("medo", p)  # medo de ser alguma doença também dispara o aviso
+        self.assertIn("pedido_diagnostico", ia._schema_interpretacao()["required"])
 
     def test_modelo_nao_consegue_forcar_saida_fora_do_schema(self):
         r = self.rodar({"tipo": 123, "subtipo": None, "inicio_data": ["x"], "observacao": {"a": 1}})

@@ -85,12 +85,15 @@ const SessaoAssistente: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         const r = await iaService.interpretar(limpa, rascunho, historico);
         setRascunho(r.rascunho);
         setAlerta(r.alerta);
+        const respostas: TurnoConversa[] = [];
+        if (r.aviso) respostas.push({ papel: "assistente", texto: r.aviso });
         if (r.status === "completo" && r.sintoma) {
           setPronto(r.sintoma);
-          setTurnos((t) => [...t, { papel: "assistente", texto: "Entendi! Confira abaixo e confirme se está certo." }]);
+          respostas.push({ papel: "assistente", texto: "Confira os dados abaixo e confirme se estão corretos." });
         } else {
-          setTurnos((t) => [...t, { papel: "assistente", texto: r.pergunta || "Pode me contar mais um pouco?" }]);
+          respostas.push({ papel: "assistente", texto: r.pergunta || "Descreva o que você sentiu." });
         }
+        setTurnos((t) => [...t, ...respostas]);
       } catch (e) {
         const resp = (e as { response?: { status?: number; data?: { codigo?: string } } }).response;
         if (resp?.status === 403 && resp.data?.codigo === "consentimento_necessario") {
@@ -131,7 +134,7 @@ const SessaoAssistente: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       await adicionarSintoma(pronto);
       const d = new Date(pronto.inicio.replace(" ", "T"));
       fetchCalendarioInfo(d.getFullYear(), d.getMonth() + 1);
-      toast.success("Sintoma registrado!");
+      toast.success("Sintoma registrado.");
       fechar();
     } catch (e) {
       toast.error(getErrorMessage(e, "Erro ao salvar sintoma"));
